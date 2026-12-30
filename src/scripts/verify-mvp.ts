@@ -654,6 +654,111 @@ async function run() {
   assert.ok(stats.peak <= 2);
   console.log(`✓ Render concurrency limiter verified (peak=${stats.peak}, max=${stats.max})`);
 
+  // 5. Phase 5: Multi-Template Engine & Pro/PAYG Custom Template Upload
+  const defaultSettings = await getPricingConfig(db);
+  assert.equal(defaultSettings.paygCustomTemplateCreditCost, 10);
+
+  // 5a. All 4 built-in templates render valid PNG buffers
+  const builtInTemplates = ['modern', 'banner', 'booklet', 'thermal'] as const;
+  for (const tpl of builtInTemplates) {
+    const png = await renderReceiptPng(bizAReceipt, { ...renderBiz, templateKey: tpl });
+    assert.ok(png.length > 10000, `Expected valid PNG for template ${tpl}`);
+    assert.equal(png[0], 0x89);
+    assert.equal(png[1], 0x50);
+    assert.equal(png[2], 0x4e);
+    assert.equal(png[3], 0x47);
+    fs.writeFileSync(path.join(tmpDir, `sample-tpl-${tpl}.png`), png);
+  }
+  console.log('✓ All 4 built-in templates (modern, banner, booklet, thermal) rendered valid PNGs');
+
+  // 5b. UPDATE TEMPLATE menu + numbered reply + banner tip + direct command
+  r = await send(migratedOwner, 'UPDATE TEMPLATE');
+  assert.match(r[0].text || '', /1\. \*Modern\*/);
+  assert.match(r[0].text || '', /2\. \*Full-Header Banner\*/);
+  r = await send(migratedOwner, '2');
+  assert.match(r[0].text || '', /Full-Header Banner/);
+  assert.match(r[0].text || '', /UPDATE LOGO/i);
+  assert.equal((await db.getBusinessById(biz.id))!.templateKey, 'banner');
+  r = await send(migratedOwner, 'UPDATE TEMPLATE thermal');
+  assert.equal((await db.getBusinessById(biz.id))!.templateKey, 'thermal');
+  console.log('✓ UPDATE TEMPLATE menu, reply selection, and banner tip verified');
+
+  // Prepare a valid clean PNG background image buffer via Resvg (no external deps)
+  const { Resvg } = await import('@resvg/resvg-js');
+  const bgSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1000"><rect width="800" height="1000" fill="#F8FAFC"/><rect width="800" height="44" fill="#0F766E"/><rect y="956" width="800" height="44" fill="#0F766E"/></svg>`;
+  const cleanBgPng = Buffer.from(new Resvg(bgSvg, { fitTo: { mode: 'width', value: 800 } }).render().asPng());
+
+  // 5c. Pro user uploads custom template -> 0 credits deducted
+  const proCreditsBefore = (await db.getBusinessById(biz.id))!.receiptCreditsBalance;
+  r = await send(migratedOwner, 'UPLOAD TEMPLATE');
+  assert.match(r[0].text || '', /CLEAN, BLANK letterhead/i);
+  assert.match(r[0].text || '', /0 extra credits/i);
+  r = await handleIncomingBotMessage(db, {
+    senderPhone: migratedOwner,
+    text: '',
+    imageBuffer: cleanBgPng,
+    imageMimeType: 'image/png',
+    channel: 'simulator',
+  });
+  assert.match(r[0].text || '', /Custom receipt background saved/i);
+  const proAfter = (await db.getBusinessById(biz.id))!;
+  assert.equal(proAfter.templateKey, 'custom_bg');
+  assert.equal(proAfter.receiptCreditsBalance, proCreditsBefore);
+  assert.ok(proAfter.customTemplateBg?.startsWith('data:image/'));
+  const customPng = await renderReceiptPng(bizAReceipt, proAfter);
+  assert.ok(customPng.length > 10000);
+  fs.writeFileSync(path.join(tmpDir, 'sample-tpl-custom-bg.png'), customPng);
+  console.log(`✓ Pro UPLOAD TEMPLATE works (0 credits deducted) & custom_bg PNG rendered (${Math.round(customPng.length / 1024)} KB)`);
+
+  // 5d. Free user with insufficient credits is blocked
+  const freeBiz = await db.createBusiness({
+    ownerPhone: '2348066661111',
+    name: 'Free Shop',
+    currencyCode: 'NGN',
+    currencySymbol: '₦',
+    receiptPrefix: 'FRE',
+    onboardingStep: 'completed',
+  });
+  r = await send(freeBiz.ownerPhone, 'UPLOAD TEMPLATE');
+  assert.match(r[0].text || '', /10 receipt credits/i);
+  assert.match(r[0].text || '', /UPGRADE/i);
+  assert.match(r[0].text || '', /BUY CREDITS/i);
+  assert.equal((await db.getBusinessById(freeBiz.id))!.customTemplateBg, null);
+  console.log('✓ Free user with 0 credits blocked from UPLOAD TEMPLATE');
+
+  // 5e. PAYG user with enough credits succeeds and deducts payg_custom_template_credit_cost (10)
+  await db.updateBusiness(freeBiz.id, { receiptCreditsBalance: 15 });
+  r = await send(freeBiz.ownerPhone, 'UPLOAD TEMPLATE');
+  assert.match(r[0].text || '', /deduct \*10 receipt credits\*/i);
+  r = await handleIncomingBotMessage(db, {
+    senderPhone: freeBiz.ownerPhone,
+    text: '',
+    imageBuffer: cleanBgPng,
+    imageMimeType: 'image/png',
+    channel: 'simulator',
+  });
+  const paygAfter = (await db.getBusinessById(freeBiz.id))!;
+  assert.equal(paygAfter.templateKey, 'custom_bg');
+  assert.equal(paygAfter.receiptCreditsBalance, 5); // 15 - 10
+  assert.ok(paygAfter.customTemplateBg?.startsWith('data:image/'));
+  console.log('✓ PAYG UPLOAD TEMPLATE deducted 10 credits (15 -> 5) and saved custom background');
+
+  // 5f. CLEAR TEMPLATE reverts to modern; CLEAR TEMPLATE ALL also clears background
+  r = await send(freeBiz.ownerPhone, 'CLEAR TEMPLATE');
+  assert.equal((await db.getBusinessById(freeBiz.id))!.templateKey, 'modern');
+  assert.ok((await db.getBusinessById(freeBiz.id))!.customTemplateBg);
+  r = await send(freeBiz.ownerPhone, 'CLEAR TEMPLATE ALL');
+  assert.equal((await db.getBusinessById(freeBiz.id))!.templateKey, 'modern');
+  assert.equal((await db.getBusinessById(freeBiz.id))!.customTemplateBg, null);
+  // Fallback: custom_bg with null background renders cleanly via modern fallback
+  const fallbackPng = await renderReceiptPng(bizAReceipt, {
+    ...renderBiz,
+    templateKey: 'custom_bg',
+    customTemplateBg: null,
+  });
+  assert.ok(fallbackPng.length > 10000);
+  console.log('✓ CLEAR TEMPLATE reverts cleanly & null custom_bg falls back to modern');
+
   await db.close();
   console.log('--- ALL CHECKS PASSED ---');
 }

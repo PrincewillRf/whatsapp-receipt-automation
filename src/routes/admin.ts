@@ -65,6 +65,7 @@ adminRouter.get('/overview', async (_req, res) => {
         staff,
         paymentsCount: payments.length,
         hasLogo: Boolean(biz.logoPath),
+        hasCustomTemplate: Boolean(biz.customTemplateBg),
       };
     })
   );
@@ -108,6 +109,8 @@ const patchBusinessSchema = z.object({
     .string()
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
+  templateKey: z.enum(['modern', 'banner', 'booklet', 'thermal', 'custom_bg']).optional(),
+  customTemplateBg: z.string().nullable().optional(),
   plan: z.enum(['free', 'pro', 'enterprise']).optional(),
   customMonthlyLimit: z.number().int().positive().max(100000).nullable().optional(),
   showWatermarkOverride: z.boolean().nullable().optional(),
@@ -133,7 +136,7 @@ adminRouter.patch('/businesses/:id', async (req, res) => {
 
   const updated = await db.updateBusiness(existing.id, parsed.data);
   const quota = await getBusinessQuota(db, updated);
-  res.json({ business: { ...updated, quota } });
+  res.json({ business: { ...updated, quota, hasCustomTemplate: Boolean(updated.customTemplateBg) } });
 });
 
 const migrateOwnerSchema = z.object({

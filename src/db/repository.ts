@@ -8,6 +8,7 @@ import type {
   PlanTier,
   Receipt,
   StaffMember,
+  TemplateKey,
   WhatsAppChannel,
 } from '../types.js';
 
@@ -35,6 +36,8 @@ export interface UpdateBusinessInput {
   receiptPrefix?: string;
   footerNote?: string;
   accentColor?: string;
+  templateKey?: TemplateKey;
+  customTemplateBg?: string | null;
   bankName?: string;
   accountNumber?: string;
   accountName?: string;

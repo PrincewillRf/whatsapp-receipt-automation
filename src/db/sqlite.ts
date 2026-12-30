@@ -18,6 +18,7 @@ import type {
   Receipt,
   ReceiptItem,
   StaffMember,
+  TemplateKey,
   WhatsAppChannel,
 } from '../types.js';
 import type {
@@ -77,6 +78,8 @@ export class SqliteRepository implements DatabaseRepository {
         last_receipt_seq INTEGER NOT NULL DEFAULT 0,
         footer_note TEXT NOT NULL DEFAULT '',
         accent_color TEXT NOT NULL DEFAULT '#0F766E',
+        template_key TEXT NOT NULL DEFAULT 'modern',
+        custom_template_bg TEXT,
         bank_name TEXT NOT NULL DEFAULT '',
         account_number TEXT NOT NULL DEFAULT '',
         account_name TEXT NOT NULL DEFAULT '',
@@ -194,6 +197,8 @@ export class SqliteRepository implements DatabaseRepository {
     this.db.exec(
       'UPDATE businesses SET last_receipt_seq = MAX(0, next_receipt_seq - 1) WHERE last_receipt_seq = 0 AND next_receipt_seq > 1;'
     );
+    this.ensureColumn('businesses', 'template_key', "TEXT NOT NULL DEFAULT 'modern'");
+    this.ensureColumn('businesses', 'custom_template_bg', 'TEXT');
     this.ensureColumn('businesses', 'receipt_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_used_this_month', 'INTEGER NOT NULL DEFAULT 0');
@@ -244,6 +249,8 @@ export class SqliteRepository implements DatabaseRepository {
       lastReceiptSeq: Number(row.last_receipt_seq ?? Math.max(0, Number(row.next_receipt_seq ?? 1) - 1)),
       footerNote: String(row.footer_note),
       accentColor: String(row.accent_color),
+      templateKey: String(row.template_key || 'modern') as TemplateKey,
+      customTemplateBg: row.custom_template_bg ? String(row.custom_template_bg) : null,
       bankName: String(row.bank_name ?? ''),
       accountNumber: String(row.account_number ?? ''),
       accountName: String(row.account_name ?? ''),
@@ -494,6 +501,14 @@ export class SqliteRepository implements DatabaseRepository {
     if (patch.accentColor !== undefined) {
       sets.push('accent_color = ?');
       values.push(patch.accentColor);
+    }
+    if (patch.templateKey !== undefined) {
+      sets.push('template_key = ?');
+      values.push(patch.templateKey);
+    }
+    if (patch.customTemplateBg !== undefined) {
+      sets.push('custom_template_bg = ?');
+      values.push(patch.customTemplateBg);
     }
     if (patch.bankName !== undefined) {
       sets.push('bank_name = ?');

@@ -54,6 +54,8 @@ simulatorRouter.get('/messages', async (req, res) => {
           currencyCode: member.business.currencyCode,
           currencySymbol: member.business.currencySymbol,
           onboardingStep: member.business.onboardingStep,
+          templateKey: member.business.templateKey,
+          hasCustomTemplate: Boolean(member.business.customTemplateBg),
           quota,
         }
       : null,
@@ -111,6 +113,8 @@ simulatorRouter.post('/send', async (req, res) => {
           currencyCode: member.business.currencyCode,
           currencySymbol: member.business.currencySymbol,
           onboardingStep: member.business.onboardingStep,
+          templateKey: member.business.templateKey,
+          hasCustomTemplate: Boolean(member.business.customTemplateBg),
           quota,
         }
       : null,

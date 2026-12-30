@@ -15,6 +15,8 @@ export type OnboardingStep =
   | 'bank'
   | 'completed';
 
+export type TemplateKey = 'modern' | 'banner' | 'booklet' | 'thermal' | 'custom_bg';
+
 export type PendingAction =
   | { type: 'none' }
   | { type: 'update_logo' }
@@ -23,6 +25,8 @@ export type PendingAction =
   | { type: 'update_currency' }
   | { type: 'update_footer' }
   | { type: 'update_color' }
+  | { type: 'update_template' }
+  | { type: 'upload_template' }
   | { type: 'confirm_sale'; draft: ParsedSale };
 
 export interface Business {
@@ -39,6 +43,8 @@ export interface Business {
   lastReceiptSeq?: number;
   footerNote: string;
   accentColor: string;
+  templateKey: TemplateKey;
+  customTemplateBg: string | null;
   bankName: string;
   accountNumber: string;
   accountName: string;
@@ -90,6 +96,7 @@ export interface PricingConfig {
   paygGrowthModeB: number;
   paygModeBAddonPriceNgn: number;
   paygModeBAddonCredits: number;
+  paygCustomTemplateCreditCost: number;
 }
 
 export interface BillingCatalogItem {

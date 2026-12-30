@@ -200,6 +200,11 @@ function updateChatHeader(biz, phone) {
         ? `${biz.quota.monthlyUsed} / ∞ receipts · No watermark`
         : `${biz.quota.monthlyUsed} / ${biz.quota.monthlyLimit} free receipts`;
     quotaPill.classList.remove('hidden');
+
+    const tplSelect = $('sim-template-select');
+    if (tplSelect) {
+      tplSelect.value = biz.templateKey || 'modern';
+    }
   } else {
     titleEl.textContent = `+${phone}`;
     avatarEl.textContent = 'WA';
@@ -419,6 +424,7 @@ const SETTING_LABELS = {
   payg_growth_mode_b: 'Growth Mode B Credits',
   payg_mode_b_addon_price_ngn: 'Mode B Add-on Price (₦)',
   payg_mode_b_addon_credits: 'Mode B Add-on Credits',
+  payg_custom_template_credit_cost: 'Custom Template Credit Cost',
 };
 
 function renderChannels(channels = []) {
@@ -563,7 +569,7 @@ async function loadAdminOverview() {
                 <span class="biz-dot" style="background:${esc(b.accentColor)}"></span>
                 <div>
                   <div class="biz-name">${esc(b.name || 'Onboarding…')}</div>
-                  <div class="biz-prefix">Prefix: ${esc(b.receiptPrefix)} · ${b.staff.length} staff</div>
+                  <div class="biz-prefix">Prefix: ${esc(b.receiptPrefix)} · ${b.staff.length} staff · ${esc(b.templateKey || 'modern')}${b.hasCustomTemplate ? ' (bg)' : ''}</div>
                 </div>
               </div>
             </td>
@@ -646,6 +652,13 @@ function openEditModal(biz) {
       : 'off';
   $('edit-accent').value = biz.accentColor || '#0F766E';
   $('edit-accent-hex').value = biz.accentColor || '#0F766E';
+  $('edit-template-key').value = biz.templateKey || 'modern';
+  const clearBgEl = $('edit-clear-custom-bg');
+  clearBgEl.checked = false;
+  clearBgEl.disabled = !biz.hasCustomTemplate;
+  $('edit-custom-bg-status').textContent = biz.hasCustomTemplate
+    ? 'Clear saved custom background'
+    : 'None uploaded';
   $('edit-mode-b').checked = Boolean(biz.modeBEnabled);
   $('edit-footer').value = biz.footerNote || '';
 
@@ -721,6 +734,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  const simTemplateSelect = $('sim-template-select');
+  if (simTemplateSelect) {
+    simTemplateSelect.addEventListener('change', (e) => {
+      const tpl = e.target.value;
+      if (!state.activePhone) {
+        toast('Select or open a business chat first.');
+        return;
+      }
+      sendMessage({ text: `UPDATE TEMPLATE ${tpl}` });
+    });
+  }
+
   $('upload-logo-btn').addEventListener('click', () => $('logo-file-input').click());
   $('logo-file-input').addEventListener('change', (e) => {
     const file = e.target.files?.[0];
@@ -787,6 +812,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       modeBUsedThisMonth: Number.parseInt($('edit-modeb-used').value || '0', 10) || 0,
       showWatermarkOverride: wm === 'auto' ? null : wm === 'on',
       accentColor: $('edit-accent-hex').value.trim().toUpperCase(),
+      templateKey: $('edit-template-key').value,
+      ...($('edit-clear-custom-bg').checked ? { customTemplateBg: null } : {}),
       modeBEnabled: $('edit-mode-b').checked,
       footerNote: $('edit-footer').value.trim(),
     };

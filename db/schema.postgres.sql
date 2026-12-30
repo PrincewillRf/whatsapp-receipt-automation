@@ -15,6 +15,8 @@ CREATE TABLE IF NOT EXISTS businesses (
   last_receipt_seq INTEGER NOT NULL DEFAULT 0,
   footer_note TEXT NOT NULL DEFAULT '',
   accent_color TEXT NOT NULL DEFAULT '#0F766E',
+  template_key TEXT NOT NULL DEFAULT 'modern',
+  custom_template_bg TEXT,
   bank_name TEXT NOT NULL DEFAULT '',
   account_number TEXT NOT NULL DEFAULT '',
   account_name TEXT NOT NULL DEFAULT '',
@@ -34,6 +36,8 @@ CREATE TABLE IF NOT EXISTS businesses (
 -- Safe idempotent upgrades for existing deployments
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS last_receipt_seq INTEGER NOT NULL DEFAULT 0;
 UPDATE businesses SET last_receipt_seq = GREATEST(0, next_receipt_seq - 1) WHERE last_receipt_seq = 0 AND next_receipt_seq > 1;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS template_key TEXT NOT NULL DEFAULT 'modern';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS custom_template_bg TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS bank_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_number TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_name TEXT NOT NULL DEFAULT '';
@@ -158,5 +162,6 @@ INSERT INTO app_settings (key, value, description) VALUES
   ('payg_growth_credits', '120', 'Receipt credits included in PAYG Growth pack'),
   ('payg_growth_mode_b', '20', 'Mode B direct-send credits included in PAYG Growth pack'),
   ('payg_mode_b_addon_price_ngn', '1500', 'Price in NGN for Mode B add-on credit pack'),
-  ('payg_mode_b_addon_credits', '100', 'Mode B direct-send credits included in Mode B add-on pack')
+  ('payg_mode_b_addon_credits', '100', 'Mode B direct-send credits included in Mode B add-on pack'),
+  ('payg_custom_template_credit_cost', '10', 'Receipt credits required for non-Pro users to upload a custom receipt background')
 ON CONFLICT (key) DO NOTHING;

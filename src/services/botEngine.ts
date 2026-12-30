@@ -2,6 +2,7 @@ import {
   authorizeAndConsumeReceiptBilling,
   buildBillingCatalog,
   getBusinessQuotaSnapshot,
+  isPaidPlan,
 } from '../billing/wallet.js';
 import { resolveWhatsAppChannel } from '../channels/whatsappChannels.js';
 import {
@@ -29,6 +30,7 @@ import type {
   OutgoingBotReply,
   ParsedSale,
   Receipt,
+  TemplateKey,
 } from '../types.js';
 import { formatMoney, resolveCurrencyInput } from '../utils/currency.js';
 import { formatDisplayPhone, normalizePhone } from '../utils/phone.js';
@@ -40,6 +42,7 @@ import {
 import { createBillingCheckout } from './billing.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
+import { compressTemplateBackground } from './templateImage.js';
 import { sendModeBTemplateReceipt } from './whatsapp.js';
 
 const startOfTodayIso = startOfTodayLagosIso;
@@ -55,6 +58,140 @@ export async function getBusinessQuota(
 
 function textReply(to: string, text: string): OutgoingBotReply {
   return { to, type: 'text', text };
+}
+
+const TEMPLATE_LABELS: Record<TemplateKey, string> = {
+  modern: 'Modern (Clean Card)',
+  banner: 'Full-Header Banner',
+  booklet: 'Classic Shop Booklet',
+  thermal: 'Thermal POS Slip',
+  custom_bg: 'Custom Uploaded Background',
+};
+
+const UPLOAD_TEMPLATE_REMINDER =
+  'Please send your custom receipt design image now. ⚠️ IMPORTANT: Upload a CLEAN, BLANK letterhead/template with an empty light background in the middle—do NOT send a photo of a filled-out paper receipt with handwriting on it, or text will overlap.';
+
+function formatTemplateMenu(business: Business): string {
+  const lines = [
+    `🎨 *Choose Receipt Template — ${business.name}*`,
+    `Current: *${TEMPLATE_LABELS[business.templateKey || 'modern']}*`,
+    ``,
+    `1. *Modern* — Clean white card with accent bar`,
+    `2. *Full-Header Banner* — Edge-to-edge top brand banner`,
+    `3. *Classic Shop Booklet* — Bordered Nigerian receipt booklet`,
+    `4. *Thermal POS Slip* — 80mm monochrome POS printout`,
+  ];
+  if (business.customTemplateBg) {
+    lines.push(`5. *Custom Uploaded Background* — Your saved letterhead`);
+  }
+  lines.push(``, `Reply *1*–*${business.customTemplateBg ? '5' : '4'}* (or e.g. *UPDATE TEMPLATE BANNER*).`);
+  lines.push(`💡 Want your own letterhead design? Run *UPLOAD TEMPLATE*.`);
+  return lines.join('\n');
+}
+
+function resolveTemplateChoice(input: string): TemplateKey | null {
+  const norm = input.trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+  if (norm === '1' || norm === 'modern' || norm === 'default' || norm === 'clean') return 'modern';
+  if (norm === '2' || norm === 'banner' || norm === 'full header banner' || norm === 'header') return 'banner';
+  if (norm === '3' || norm === 'booklet' || norm === 'classic' || norm === 'shop booklet' || norm === 'classic shop booklet') return 'booklet';
+  if (norm === '4' || norm === 'thermal' || norm === 'pos' || norm === 'slip' || norm === 'thermal pos slip') return 'thermal';
+  if (norm === '5' || norm === 'custom' || norm === 'custom bg' || norm === 'custom background' || norm === 'letterhead' || norm === 'custom uploaded background') return 'custom_bg';
+  return null;
+}
+
+async function applyTemplateSelection(
+  db: DatabaseRepository,
+  business: Business,
+  sender: string,
+  choice: TemplateKey
+): Promise<OutgoingBotReply[]> {
+  if (choice === 'custom_bg' && !business.customTemplateBg) {
+    await db.updateBusiness(business.id, { pendingAction: { type: 'none' } });
+    return [
+      textReply(
+        sender,
+        `You haven't uploaded a custom background yet. Run *UPLOAD TEMPLATE* to add one first.`
+      ),
+    ];
+  }
+  await db.updateBusiness(business.id, { templateKey: choice, pendingAction: { type: 'none' } });
+  const extra =
+    choice === 'banner'
+      ? `\n💡 Tip: Upload a wide horizontal logo/banner with *UPDATE LOGO* for the best edge-to-edge look.`
+      : choice === 'custom_bg'
+      ? `\nReply *CLEAR TEMPLATE* anytime to revert to Modern.`
+      : '';
+  return [
+    textReply(
+      sender,
+      `✅ Template switched to *${TEMPLATE_LABELS[choice]}* for *${business.name}*!${extra}\nSend a sale message to preview it.`
+    ),
+  ];
+}
+
+async function processCustomTemplateUpload(
+  db: DatabaseRepository,
+  business: Business,
+  sender: string,
+  imageBuffer: Buffer,
+  imageMimeType?: string
+): Promise<OutgoingBotReply[]> {
+  const pricing = await getPricingConfig(db);
+  const cost = pricing.paygCustomTemplateCreditCost;
+  const isPro = isPaidPlan(business);
+
+  if (!isPro && business.receiptCreditsBalance < cost) {
+    await db.updateBusiness(business.id, { pendingAction: { type: 'none' } });
+    return [
+      textReply(
+        sender,
+        [
+          `🔒 Custom template upload requires *Pro* (included free) or *${cost} receipt credits* (you have *${business.receiptCreditsBalance}*).`,
+          ``,
+          `• Text *UPGRADE* for Pro (${formatMoney(pricing.proMonthlyPriceNgn, '₦', 'NGN')}/mo)`,
+          `• Text *BUY CREDITS* for PAYG credit packs`,
+        ].join('\n')
+      ),
+    ];
+  }
+
+  let compressed;
+  try {
+    compressed = compressTemplateBackground(imageBuffer, imageMimeType);
+  } catch (err) {
+    return [
+      textReply(
+        sender,
+        `⚠️ Could not process that image (${(err as Error).message}). Please send a clean PNG or JPG image, or reply *CANCEL*.`
+      ),
+    ];
+  }
+
+  const nextCredits = isPro ? business.receiptCreditsBalance : Math.max(0, business.receiptCreditsBalance - cost);
+  await db.updateBusiness(business.id, {
+    customTemplateBg: compressed.dataUri,
+    templateKey: 'custom_bg',
+    receiptCreditsBalance: nextCredits,
+    pendingAction: { type: 'none' },
+  });
+
+  const kb = Math.max(1, Math.round(compressed.bytes / 1024));
+  const billingLine = isPro
+    ? `Billing: *Included with Pro (0 credits deducted)*`
+    : `Billing: *-${cost} receipt credits* (${nextCredits} credit${nextCredits === 1 ? '' : 's'} remaining)`;
+
+  return [
+    textReply(
+      sender,
+      [
+        `✅ Custom receipt background saved & activated for *${business.name}*!`,
+        `Optimized size: *${kb} KB* (${compressed.width}×${compressed.height}px)`,
+        billingLine,
+        ``,
+        `Send a sale message to preview your new letterhead, or reply *CLEAR TEMPLATE* to revert anytime.`,
+      ].join('\n')
+    ),
+  ];
 }
 
 function formatHelpMessage(business: Business, quota: BusinessQuota, isOwner: boolean): string {
@@ -86,6 +223,9 @@ function formatHelpMessage(business: Business, quota: BusinessQuota, isOwner: bo
     lines.push(
       `• *SET BANK Bank | 0123456789 | Account Name* — Save bank details`,
       `• *UPDATE LOGO* — Change your receipt logo`,
+      `• *UPDATE TEMPLATE* — Choose receipt style (Modern/Banner/Booklet/Thermal)`,
+      `• *UPLOAD TEMPLATE* — Upload custom letterhead (Pro or PAYG credits)`,
+      `• *CLEAR TEMPLATE* — Revert back to Modern template`,
       `• *UPDATE NAME New Name* — Rename business`,
       `• *UPDATE ADDRESS ...* — Update address / phone`,
       `• *UPDATE CURRENCY $* — Set currency (₦, $, £, €, GH₵, etc.)`,
@@ -699,6 +839,38 @@ export async function handleIncomingBotMessage(
     ]);
   }
 
+  if (business.pendingAction.type === 'update_template' && isOwner && text) {
+    const choice = resolveTemplateChoice(text);
+    if (!choice) {
+      return finalize([
+        textReply(
+          sender,
+          `Please reply with *1* (Modern), *2* (Banner), *3* (Booklet), *4* (Thermal)${business.customTemplateBg ? ', or *5* (Custom)' : ''} — or reply *CANCEL*.`
+        ),
+      ]);
+    }
+    const replies = await applyTemplateSelection(db, business, sender, choice);
+    return finalize(replies);
+  }
+
+  if (business.pendingAction.type === 'upload_template' && isOwner) {
+    if (msg.imageBuffer && msg.imageBuffer.length > 0) {
+      const replies = await processCustomTemplateUpload(
+        db,
+        business,
+        sender,
+        msg.imageBuffer,
+        msg.imageMimeType
+      );
+      return finalize(replies);
+    }
+    if (!upper.startsWith('UPDATE') && !upper.startsWith('CLEAR') && !upper.startsWith('UPLOAD') && upper !== 'HELP') {
+      return finalize([
+        textReply(sender, `${UPLOAD_TEMPLATE_REMINDER}\n\n_(Reply *CANCEL* to abort.)_`),
+      ]);
+    }
+  }
+
   if (business.pendingAction.type === 'confirm_sale') {
     const draft = business.pendingAction.draft;
     if (upper === 'YES' || upper === 'CONFIRM' || upper === 'OK' || upper === 'Y') {
@@ -1073,6 +1245,97 @@ export async function handleIncomingBotMessage(
         removed
           ? `✅ Removed staff number ${formatDisplayPhone(staffPhone)}.`
           : `No active staff found for ${formatDisplayPhone(staffPhone)}.`
+      ),
+    ]);
+  }
+
+  // TEMPLATE COMMANDS: UPDATE TEMPLATE, UPLOAD TEMPLATE, CLEAR TEMPLATE
+  const updateTemplateMatch = text.match(/^UPDATE\s+TEMPLATE(?:\s+(.+))?$/i);
+  if (updateTemplateMatch) {
+    if (!isOwner) {
+      return finalize([textReply(sender, 'Only the business owner can change the receipt template.')]);
+    }
+    const arg = (updateTemplateMatch[1] || '').trim();
+    if (!arg) {
+      await db.updateBusiness(business.id, { pendingAction: { type: 'update_template' } });
+      return finalize([textReply(sender, formatTemplateMenu(business))]);
+    }
+    const choice = resolveTemplateChoice(arg);
+    if (!choice) {
+      return finalize([
+        textReply(
+          sender,
+          `Unknown template *"${arg}"*.\n\n${formatTemplateMenu(business)}`
+        ),
+      ]);
+    }
+    const replies = await applyTemplateSelection(db, business, sender, choice);
+    return finalize(replies);
+  }
+
+  if (/^UPLOAD\s+TEMPLATE$/i.test(text)) {
+    if (!isOwner) {
+      return finalize([textReply(sender, 'Only the business owner can upload a custom receipt template.')]);
+    }
+    const pricing = await getPricingConfig(db);
+    const cost = pricing.paygCustomTemplateCreditCost;
+    const isPro = isPaidPlan(business);
+
+    if (!isPro && business.receiptCreditsBalance < cost) {
+      return finalize([
+        textReply(
+          sender,
+          [
+            `🔒 Custom receipt template upload requires *Pro* (0 extra credits) or *${cost} receipt credits* (you currently have *${business.receiptCreditsBalance}*).`,
+            ``,
+            `Choose an option to unlock custom letterhead templates:`,
+            `• *UPGRADE* — ${config.proPlanLabel} (${formatMoney(pricing.proMonthlyPriceNgn, '₦', 'NGN')}/mo, included free)`,
+            `• *BUY CREDITS* — Top up PAYG receipt credits`,
+          ].join('\n')
+        ),
+      ]);
+    }
+
+    if (msg.imageBuffer && msg.imageBuffer.length > 0) {
+      const replies = await processCustomTemplateUpload(
+        db,
+        business,
+        sender,
+        msg.imageBuffer,
+        msg.imageMimeType
+      );
+      return finalize(replies);
+    }
+
+    await db.updateBusiness(business.id, { pendingAction: { type: 'upload_template' } });
+    const billingNote = isPro
+      ? `✅ *Pro plan:* 0 extra credits will be deducted.`
+      : `💳 *PAYG billing:* Uploading this image will deduct *${cost} receipt credit${cost === 1 ? '' : 's'}* once received (you have *${business.receiptCreditsBalance}*).`;
+    return finalize([
+      textReply(
+        sender,
+        `${UPLOAD_TEMPLATE_REMINDER}\n\n${billingNote}\n_(Reply *CANCEL* to abort.)_`
+      ),
+    ]);
+  }
+
+  const clearTemplateMatch = text.match(/^CLEAR\s+TEMPLATE(?:\s+(ALL|BG|REMOVE|DELETE))?$/i);
+  if (clearTemplateMatch) {
+    if (!isOwner) {
+      return finalize([textReply(sender, 'Only the business owner can clear the receipt template.')]);
+    }
+    const removeBg = Boolean(clearTemplateMatch[1]);
+    await db.updateBusiness(business.id, {
+      templateKey: 'modern',
+      ...(removeBg ? { customTemplateBg: null } : {}),
+      pendingAction: { type: 'none' },
+    });
+    return finalize([
+      textReply(
+        sender,
+        removeBg
+          ? `✅ Template reset to *Modern* and saved custom background removed.`
+          : `✅ Template reset to *Modern (Clean Card)*.${business.customTemplateBg ? ' Your saved background is still available under *UPDATE TEMPLATE* (reply *CLEAR TEMPLATE ALL* to delete it).' : ''}`
       ),
     ]);
   }

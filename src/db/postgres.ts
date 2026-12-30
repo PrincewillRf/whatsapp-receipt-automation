@@ -17,6 +17,7 @@ import type {
   Receipt,
   ReceiptItem,
   StaffMember,
+  TemplateKey,
   WhatsAppChannel,
 } from '../types.js';
 import type {
@@ -92,6 +93,8 @@ export class PostgresRepository implements DatabaseRepository {
       lastReceiptSeq: Number(row.last_receipt_seq ?? Math.max(0, Number(row.next_receipt_seq ?? 1) - 1)),
       footerNote: String(row.footer_note),
       accentColor: String(row.accent_color),
+      templateKey: (String(row.template_key || 'modern') as TemplateKey),
+      customTemplateBg: row.custom_template_bg ? String(row.custom_template_bg) : null,
       bankName: String(row.bank_name ?? ''),
       accountNumber: String(row.account_number ?? ''),
       accountName: String(row.account_name ?? ''),
@@ -306,6 +309,8 @@ export class PostgresRepository implements DatabaseRepository {
     if (patch.receiptPrefix !== undefined) push('receipt_prefix', patch.receiptPrefix.toUpperCase());
     if (patch.footerNote !== undefined) push('footer_note', patch.footerNote);
     if (patch.accentColor !== undefined) push('accent_color', patch.accentColor);
+    if (patch.templateKey !== undefined) push('template_key', patch.templateKey);
+    if (patch.customTemplateBg !== undefined) push('custom_template_bg', patch.customTemplateBg);
     if (patch.bankName !== undefined) push('bank_name', patch.bankName);
     if (patch.accountNumber !== undefined) push('account_number', patch.accountNumber);
     if (patch.accountName !== undefined) push('account_name', patch.accountName);

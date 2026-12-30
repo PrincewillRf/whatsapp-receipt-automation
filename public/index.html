@@ -65,6 +65,15 @@
         <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
 
         <div class="quick-chips" aria-label="Quick test commands">
+          <select id="sim-template-select" class="chip" title="Switch receipt template" aria-label="Receipt template">
+            <option value="modern">Template: Modern</option>
+            <option value="banner">Template: Banner</option>
+            <option value="booklet">Template: Booklet</option>
+            <option value="thermal">Template: Thermal</option>
+            <option value="custom_bg">Template: Custom BG</option>
+          </select>
+          <button class="chip" data-text="UPLOAD TEMPLATE">UPLOAD TEMPLATE</button>
+          <button class="chip" data-text="CLEAR TEMPLATE">CLEAR TEMPLATE</button>
           <button class="chip" data-text="START">START</button>
           <button class="chip" data-text="SET BANK GTBank | 0123456789 | Ada Kicks Lagos">SET BANK</button>
           <button class="chip" data-text="INVOICE Ada Obi 2x Sneakers 25k each, delivery 3k">INVOICE</button>
@@ -287,6 +296,26 @@
               <input id="edit-accent" type="color" value="#0F766E" />
               <input id="edit-accent-hex" type="text" maxlength="7" value="#0F766E" />
             </div>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="edit-template-key">Receipt Template</label>
+            <select id="edit-template-key">
+              <option value="modern">Modern (Clean Card)</option>
+              <option value="banner">Full-Header Banner</option>
+              <option value="booklet">Classic Shop Booklet</option>
+              <option value="thermal">Thermal POS Slip</option>
+              <option value="custom_bg">Custom Uploaded Background</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="edit-clear-custom-bg">Custom Background</label>
+            <label class="checkbox-row" style="margin:0;padding:8px 10px">
+              <input id="edit-clear-custom-bg" type="checkbox" />
+              <span id="edit-custom-bg-status">None uploaded</span>
+            </label>
           </div>
         </div>
 

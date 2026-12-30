@@ -80,6 +80,11 @@ export const DEFAULT_APP_SETTINGS: ReadonlyArray<{
     value: '100',
     description: 'Mode B direct-send credits included in Mode B add-on pack',
   },
+  {
+    key: 'payg_custom_template_credit_cost',
+    value: '10',
+    description: 'Receipt credits required for non-Pro users to upload a custom receipt background',
+  },
 ];
 
 /** Subset of setting keys exposed as typed numeric pricing config. */
@@ -93,7 +98,8 @@ export type PricingSettingKey =
   | 'payg_growth_credits'
   | 'payg_growth_mode_b'
   | 'payg_mode_b_addon_price_ngn'
-  | 'payg_mode_b_addon_credits';
+  | 'payg_mode_b_addon_credits'
+  | 'payg_custom_template_credit_cost';
 
 const DEFAULT_VALUE_MAP: Record<string, string> = Object.fromEntries(
   DEFAULT_APP_SETTINGS.map((s) => [s.key, s.value])
@@ -259,6 +265,7 @@ export async function getPricingConfig(
     paygGrowthModeB: get('payg_growth_mode_b', 20, true),
     paygModeBAddonPriceNgn: get('payg_mode_b_addon_price_ngn', 1500, false),
     paygModeBAddonCredits: get('payg_mode_b_addon_credits', 100, true),
+    paygCustomTemplateCreditCost: get('payg_custom_template_credit_cost', 10, true),
   };
 }
 
@@ -290,6 +297,7 @@ export async function updateAppSettings(
     'payg_growth_credits',
     'payg_growth_mode_b',
     'payg_mode_b_addon_credits',
+    'payg_custom_template_credit_cost',
   ]);
 
   for (const [key, rawValue] of Object.entries(updates)) {
