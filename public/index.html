@@ -72,6 +72,7 @@
           <button class="chip" data-text="WEEK">WEEK</button>
           <button class="chip" data-text="PLAN">PLAN</button>
           <button class="chip" data-text="UPGRADE">UPGRADE</button>
+          <button class="chip" data-text="BUY CREDITS">BUY CREDITS</button>
           <button class="chip" data-text="HELP">HELP</button>
         </div>
 
@@ -90,11 +91,79 @@
     <section id="view-admin" class="admin-layout hidden">
       <div class="stats-grid" id="admin-stats"></div>
 
+      <!-- WHATSAPP NUMBERS MANAGER -->
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2>Customer Accounts & Custom Overrides</h2>
-            <p class="panel-sub">Default currency is Naira (<code>₦ NGN</code>). Customize currency, plan tier, receipt limit, watermark, or Mode B per business.</p>
+            <h2>WhatsApp Numbers Manager</h2>
+            <p class="panel-sub">Route incoming Meta webhooks dynamically by <code>phone_number_id</code>. Switch default line or retire old numbers with zero redeploys.</p>
+          </div>
+          <button id="toggle-add-channel-btn" class="btn-small">+ Add Number</button>
+        </div>
+        <form id="add-channel-form" class="inline-panel-form hidden">
+          <div class="form-grid-4">
+            <div class="form-row">
+              <label for="ch-label">Label</label>
+              <input id="ch-label" type="text" placeholder="Lagos Line 2" required />
+            </div>
+            <div class="form-row">
+              <label for="ch-phone-id">Meta Phone Number ID</label>
+              <input id="ch-phone-id" type="text" placeholder="123456789012345" required />
+            </div>
+            <div class="form-row">
+              <label for="ch-display">Display Number</label>
+              <input id="ch-display" type="text" placeholder="+234 809 000 0000" />
+            </div>
+            <div class="form-row">
+              <label for="ch-token">Access Token</label>
+              <input id="ch-token" type="password" placeholder="EAAG..." required />
+            </div>
+          </div>
+          <div class="inline-form-actions">
+            <label class="checkbox-inline">
+              <input id="ch-default" type="checkbox" />
+              <span>Set as default outbound line</span>
+            </label>
+            <div class="btn-group">
+              <button type="button" id="cancel-add-channel-btn" class="btn-outline">Cancel</button>
+              <button type="submit" class="btn-small">Save Number</button>
+            </div>
+          </div>
+        </form>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Label</th>
+                <th>Phone Number ID</th>
+                <th>Display Number</th>
+                <th>Token</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-channels-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- DYNAMIC PRICING & CAPS CONFIG -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Pricing &amp; Credit Packs (<code>app_settings</code>)</h2>
+            <p class="panel-sub">Changes take effect immediately on new checkouts and WhatsApp bot replies (cached safely with instant invalidation).</p>
+          </div>
+          <button id="save-settings-btn" type="button" class="btn-small">Save Pricing</button>
+        </div>
+        <form id="settings-form" class="settings-grid"></form>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Customer Accounts &amp; Custom Overrides</h2>
+            <p class="panel-sub">Default currency is Naira (<code>₦ NGN</code>). Customize currency, plan tier, PAYG credits, receipt limit, watermark, Mode B, or migrate owner phone.</p>
           </div>
           <button id="refresh-admin-btn" class="btn-outline">Refresh</button>
         </div>
@@ -107,6 +176,7 @@
                 <th>Currency</th>
                 <th>Plan</th>
                 <th>Usage / Month</th>
+                <th>Credits</th>
                 <th>Watermark</th>
                 <th>Delivery</th>
                 <th>Actions</th>
@@ -181,6 +251,21 @@
           </div>
         </div>
 
+        <div class="form-grid-3">
+          <div class="form-row">
+            <label for="edit-receipt-credits">Receipt Credits</label>
+            <input id="edit-receipt-credits" type="number" min="0" max="1000000" />
+          </div>
+          <div class="form-row">
+            <label for="edit-modeb-credits">Mode B Credits</label>
+            <input id="edit-modeb-credits" type="number" min="0" max="1000000" />
+          </div>
+          <div class="form-row">
+            <label for="edit-modeb-used">Mode B Used (mo)</label>
+            <input id="edit-modeb-used" type="number" min="0" max="1000000" />
+          </div>
+        </div>
+
         <div class="form-grid-2">
           <div class="form-row">
             <label for="edit-watermark">Watermark Setting</label>
@@ -212,6 +297,30 @@
         <div class="modal-actions">
           <button type="button" id="edit-cancel-btn" class="btn-outline">Cancel</button>
           <button type="submit" class="send-btn">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- OWNER NUMBER MIGRATION MODAL -->
+  <div id="migrate-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="migrate-modal-title">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-header">
+        <h3 id="migrate-modal-title">Migrate Owner WhatsApp Number</h3>
+        <button id="migrate-modal-close" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="migrate-owner-form" class="modal-form">
+        <input type="hidden" id="migrate-biz-id" />
+        <p class="panel-sub">
+          Transfer <strong id="migrate-biz-name">Business</strong>'s profile, credits, staff accounts, and full receipt history from <strong id="migrate-old-phone"></strong> to a new WhatsApp line.
+        </p>
+        <div class="form-row">
+          <label for="migrate-new-phone">New Owner WhatsApp Phone</label>
+          <input id="migrate-new-phone" type="text" placeholder="0803 999 8888 or 2348039998888" required />
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="migrate-cancel-btn" class="btn-outline">Cancel</button>
+          <button type="submit" class="send-btn">Migrate Account</button>
         </div>
       </form>
     </div>

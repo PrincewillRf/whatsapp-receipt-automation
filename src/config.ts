@@ -16,7 +16,7 @@ export const config = {
 
   // Monetization defaults
   freeMonthlyLimit: parseIntEnv(process.env.FREE_MONTHLY_LIMIT, 15),
-  proMonthlyPriceNgn: parseIntEnv(process.env.PRO_MONTHLY_PRICE_NGN, 5000),
+  proMonthlyPriceNgn: parseIntEnv(process.env.PRO_MONTHLY_PRICE_NGN, 3500),
   proPlanLabel: process.env.PRO_PLAN_LABEL || 'Pro Monthly',
 
   // Default currency (can be customized per business by vendor or admin)

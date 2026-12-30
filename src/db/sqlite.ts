@@ -3,23 +3,30 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.js';
+import { DEFAULT_APP_SETTINGS } from '../config/settings.js';
 import type {
+  AppSetting,
   Business,
   ChatMessageLog,
   OnboardingStep,
+  PaymentMetadata,
   PaymentRecord,
   PendingAction,
   PlanTier,
+  PurchaseType,
   Receipt,
   ReceiptItem,
   StaffMember,
+  WhatsAppChannel,
 } from '../types.js';
 import type {
   CreateBusinessInput,
   CreateReceiptInput,
+  CreateWhatsAppChannelInput,
   DatabaseRepository,
   SalesSummary,
   UpdateBusinessInput,
+  UpdateWhatsAppChannelInput,
 } from './repository.js';
 
 function startOfCurrentMonthIso(): string {
@@ -46,6 +53,13 @@ export class SqliteRepository implements DatabaseRepository {
     this.db.exec('PRAGMA foreign_keys = ON;');
   }
 
+  private ensureColumn(table: string, column: string, definition: string): void {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    }
+  }
+
   async init(): Promise<void> {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS businesses (
@@ -65,6 +79,9 @@ export class SqliteRepository implements DatabaseRepository {
         custom_monthly_limit INTEGER,
         show_watermark_override INTEGER,
         mode_b_enabled INTEGER NOT NULL DEFAULT 0,
+        receipt_credits_balance INTEGER NOT NULL DEFAULT 0,
+        mode_b_credits_balance INTEGER NOT NULL DEFAULT 0,
+        mode_b_used_this_month INTEGER NOT NULL DEFAULT 0,
         onboarding_step TEXT NOT NULL DEFAULT 'name',
         pending_action_json TEXT NOT NULL DEFAULT '{"type":"none"}',
         created_at TEXT NOT NULL,
@@ -116,6 +133,10 @@ export class SqliteRepository implements DatabaseRepository {
         status TEXT NOT NULL DEFAULT 'pending',
         checkout_url TEXT NOT NULL,
         plan_target TEXT NOT NULL DEFAULT 'pro',
+        purchase_type TEXT NOT NULL DEFAULT 'pro_subscription',
+        receipt_credits INTEGER NOT NULL DEFAULT 0,
+        mode_b_credits INTEGER NOT NULL DEFAULT 0,
+        metadata_json TEXT NOT NULL DEFAULT '{}',
         created_at TEXT NOT NULL,
         paid_at TEXT
       );
@@ -134,7 +155,44 @@ export class SqliteRepository implements DatabaseRepository {
 
       CREATE INDEX IF NOT EXISTS idx_chat_logs_sender_created
         ON chat_logs(sender_phone, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS whatsapp_channels (
+        id TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        phone_number_id TEXT NOT NULL UNIQUE,
+        display_phone_number TEXT NOT NULL DEFAULT '',
+        access_token TEXT NOT NULL,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL
+      );
     `);
+
+    // Safe column upgrades for pre-existing local SQLite databases
+    this.ensureColumn('businesses', 'receipt_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('businesses', 'mode_b_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('businesses', 'mode_b_used_this_month', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('payments', 'purchase_type', "TEXT NOT NULL DEFAULT 'pro_subscription'");
+    this.ensureColumn('payments', 'receipt_credits', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('payments', 'mode_b_credits', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('payments', 'metadata_json', "TEXT NOT NULL DEFAULT '{}'");
+
+    // Seed default app_settings without overwriting admin edits
+    const now = new Date().toISOString();
+    const insertSetting = this.db.prepare(
+      `INSERT OR IGNORE INTO app_settings (key, value, description, updated_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    for (const setting of DEFAULT_APP_SETTINGS) {
+      insertSetting.run(setting.key, setting.value, setting.description, now);
+    }
   }
 
   async close(): Promise<void> {
@@ -166,6 +224,9 @@ export class SqliteRepository implements DatabaseRepository {
       showWatermarkOverride:
         row.show_watermark_override == null ? null : Number(row.show_watermark_override) === 1,
       modeBEnabled: Number(row.mode_b_enabled) === 1,
+      receiptCreditsBalance: Number(row.receipt_credits_balance ?? 0),
+      modeBCreditsBalance: Number(row.mode_b_credits_balance ?? 0),
+      modeBUsedThisMonth: Number(row.mode_b_used_this_month ?? 0),
       onboardingStep: String(row.onboarding_step) as OnboardingStep,
       pendingAction,
       createdAt: String(row.created_at),
@@ -216,6 +277,28 @@ export class SqliteRepository implements DatabaseRepository {
   }
 
   private mapPayment(row: Record<string, unknown>): PaymentRecord {
+    const purchaseType = String(row.purchase_type || 'pro_subscription') as PurchaseType;
+    const credits = Number(row.receipt_credits ?? 0);
+    const modeBCredits = Number(row.mode_b_credits ?? 0);
+    let metadata: PaymentMetadata = {
+      businessId: String(row.business_id),
+      purchaseType,
+      credits,
+      modeBCredits,
+    };
+    try {
+      const parsed = JSON.parse(String(row.metadata_json || '{}')) as Partial<PaymentMetadata>;
+      metadata = {
+        ...metadata,
+        ...parsed,
+        businessId: parsed.businessId ?? String(row.business_id),
+        purchaseType: (parsed.purchaseType as PurchaseType) ?? purchaseType,
+        credits: parsed.credits ?? credits,
+        modeBCredits: parsed.modeBCredits ?? modeBCredits,
+      };
+    } catch {
+      // Keep default synthesized metadata
+    }
     return {
       id: String(row.id),
       businessId: String(row.business_id),
@@ -225,8 +308,34 @@ export class SqliteRepository implements DatabaseRepository {
       status: String(row.status) as 'pending' | 'success' | 'failed',
       checkoutUrl: String(row.checkout_url),
       planTarget: String(row.plan_target) as PlanTier,
+      purchaseType,
+      credits,
+      modeBCredits,
+      metadata,
       createdAt: String(row.created_at),
       paidAt: row.paid_at ? String(row.paid_at) : null,
+    };
+  }
+
+  private mapChannel(row: Record<string, unknown>): WhatsAppChannel {
+    return {
+      id: String(row.id),
+      label: String(row.label),
+      phoneNumberId: String(row.phone_number_id),
+      displayPhoneNumber: String(row.display_phone_number ?? ''),
+      accessToken: String(row.access_token ?? ''),
+      isActive: Number(row.is_active) === 1,
+      isDefault: Number(row.is_default) === 1,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  private mapSetting(row: Record<string, unknown>): AppSetting {
+    return {
+      key: String(row.key),
+      value: String(row.value),
+      description: String(row.description ?? ''),
+      updatedAt: String(row.updated_at),
     };
   }
 
@@ -359,6 +468,18 @@ export class SqliteRepository implements DatabaseRepository {
       sets.push('mode_b_enabled = ?');
       values.push(patch.modeBEnabled ? 1 : 0);
     }
+    if (patch.receiptCreditsBalance !== undefined) {
+      sets.push('receipt_credits_balance = ?');
+      values.push(Math.max(0, Math.floor(patch.receiptCreditsBalance)));
+    }
+    if (patch.modeBCreditsBalance !== undefined) {
+      sets.push('mode_b_credits_balance = ?');
+      values.push(Math.max(0, Math.floor(patch.modeBCreditsBalance)));
+    }
+    if (patch.modeBUsedThisMonth !== undefined) {
+      sets.push('mode_b_used_this_month = ?');
+      values.push(Math.max(0, Math.floor(patch.modeBUsedThisMonth)));
+    }
     if (patch.onboardingStep !== undefined) {
       sets.push('onboarding_step = ?');
       values.push(patch.onboardingStep);
@@ -375,6 +496,43 @@ export class SqliteRepository implements DatabaseRepository {
     this.db.prepare(`UPDATE businesses SET ${sets.join(', ')} WHERE id = ?`).run(...values);
     const updated = await this.getBusinessById(id);
     if (!updated) throw new Error(`Business not found: ${id}`);
+    return updated;
+  }
+
+  async migrateOwnerPhone(businessId: string, newOwnerPhone: string): Promise<Business> {
+    const existing = await this.getBusinessById(businessId);
+    if (!existing) throw new Error(`Business not found: ${businessId}`);
+    if (existing.ownerPhone === newOwnerPhone) {
+      return existing;
+    }
+
+    const ownerConflict = await this.getBusinessByOwnerPhone(newOwnerPhone);
+    if (ownerConflict && ownerConflict.id !== businessId) {
+      throw new Error(
+        `Phone number ${newOwnerPhone} already owns another business (${ownerConflict.name || ownerConflict.id}).`
+      );
+    }
+
+    const staffConflict = this.db
+      .prepare('SELECT * FROM staff_members WHERE phone = ? AND active = 1')
+      .get(newOwnerPhone) as Record<string, unknown> | undefined;
+    if (staffConflict) {
+      if (String(staffConflict.business_id) !== businessId) {
+        throw new Error(`Phone number ${newOwnerPhone} is already an active staff member of another business.`);
+      }
+      // Deactivate old staff record on the same business since this number is now the owner
+      this.db
+        .prepare('UPDATE staff_members SET active = 0 WHERE id = ?')
+        .run(String(staffConflict.id));
+    }
+
+    const now = new Date().toISOString();
+    this.db
+      .prepare('UPDATE businesses SET owner_phone = ?, updated_at = ? WHERE id = ?')
+      .run(newOwnerPhone, now, businessId);
+
+    const updated = await this.getBusinessById(businessId);
+    if (!updated) throw new Error(`Business not found after migration: ${businessId}`);
     return updated;
   }
 
@@ -605,8 +763,9 @@ export class SqliteRepository implements DatabaseRepository {
     this.db
       .prepare(
         `INSERT INTO payments (
-          id, business_id, reference, provider, amount_ngn, status, checkout_url, plan_target, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, business_id, reference, provider, amount_ngn, status, checkout_url, plan_target,
+          purchase_type, receipt_credits, mode_b_credits, metadata_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -617,6 +776,10 @@ export class SqliteRepository implements DatabaseRepository {
         input.status,
         input.checkoutUrl,
         input.planTarget,
+        input.purchaseType,
+        input.credits,
+        input.modeBCredits,
+        JSON.stringify(input.metadata ?? {}),
         now
       );
     const created = this.db.prepare('SELECT * FROM payments WHERE id = ?').get(id) as Record<
@@ -635,20 +798,52 @@ export class SqliteRepository implements DatabaseRepository {
 
   async markPaymentSuccess(
     reference: string
-  ): Promise<{ payment: PaymentRecord; business: Business } | null> {
-    const payment = await this.getPaymentByReference(reference);
-    if (!payment) return null;
-    if (payment.status !== 'success') {
+  ): Promise<{ payment: PaymentRecord; business: Business; applied: boolean } | null> {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const payment = await this.getPaymentByReference(reference);
+      if (!payment) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+
+      if (payment.status === 'success') {
+        const existingBiz = await this.getBusinessById(payment.businessId);
+        this.db.exec('COMMIT');
+        if (!existingBiz) return null;
+        return { payment, business: existingBiz, applied: false };
+      }
+
       const now = new Date().toISOString();
       this.db
         .prepare("UPDATE payments SET status = 'success', paid_at = ? WHERE reference = ?")
         .run(now, reference);
+
+      const biz = await this.getBusinessById(payment.businessId);
+      if (!biz) {
+        this.db.exec('ROLLBACK');
+        return null;
+      }
+
+      const patch: UpdateBusinessInput = {};
+      if (payment.purchaseType === 'pro_subscription') {
+        patch.plan = payment.planTarget || 'pro';
+      }
+      if (payment.credits > 0) {
+        patch.receiptCreditsBalance = biz.receiptCreditsBalance + payment.credits;
+      }
+      if (payment.modeBCredits > 0) {
+        patch.modeBCreditsBalance = biz.modeBCreditsBalance + payment.modeBCredits;
+      }
+
+      const business = await this.updateBusiness(payment.businessId, patch);
+      const updatedPayment = (await this.getPaymentByReference(reference))!;
+      this.db.exec('COMMIT');
+      return { payment: updatedPayment, business, applied: true };
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
-    const business = await this.updateBusiness(payment.businessId, {
-      plan: payment.planTarget,
-    });
-    const updatedPayment = (await this.getPaymentByReference(reference))!;
-    return { payment: updatedPayment, business };
   }
 
   async listPaymentsByBusiness(businessId: string): Promise<PaymentRecord[]> {
@@ -656,6 +851,180 @@ export class SqliteRepository implements DatabaseRepository {
       .prepare('SELECT * FROM payments WHERE business_id = ? ORDER BY created_at DESC')
       .all(businessId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapPayment(r));
+  }
+
+  // Multi-number WhatsApp channels
+  async listWhatsAppChannels(): Promise<WhatsAppChannel[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM whatsapp_channels ORDER BY is_default DESC, is_active DESC, created_at ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapChannel(r));
+  }
+
+  async getWhatsAppChannelById(id: string): Promise<WhatsAppChannel | null> {
+    const row = this.db.prepare('SELECT * FROM whatsapp_channels WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapChannel(row) : null;
+  }
+
+  async getWhatsAppChannelByPhoneNumberId(phoneNumberId: string): Promise<WhatsAppChannel | null> {
+    const row = this.db
+      .prepare('SELECT * FROM whatsapp_channels WHERE phone_number_id = ?')
+      .get(phoneNumberId) as Record<string, unknown> | undefined;
+    return row ? this.mapChannel(row) : null;
+  }
+
+  async getDefaultWhatsAppChannel(): Promise<WhatsAppChannel | null> {
+    const defaultRow = this.db
+      .prepare(
+        'SELECT * FROM whatsapp_channels WHERE is_default = 1 AND is_active = 1 ORDER BY created_at ASC LIMIT 1'
+      )
+      .get() as Record<string, unknown> | undefined;
+    if (defaultRow) return this.mapChannel(defaultRow);
+
+    const anyActive = this.db
+      .prepare('SELECT * FROM whatsapp_channels WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1')
+      .get() as Record<string, unknown> | undefined;
+    return anyActive ? this.mapChannel(anyActive) : null;
+  }
+
+  async createWhatsAppChannel(input: CreateWhatsAppChannelInput): Promise<WhatsAppChannel> {
+    const id = generateId('wac');
+    const now = new Date().toISOString();
+    const isActive = input.isActive !== false ? 1 : 0;
+    const isDefault = input.isDefault ? 1 : 0;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (isDefault === 1) {
+        this.db.prepare('UPDATE whatsapp_channels SET is_default = 0').run();
+      }
+      this.db
+        .prepare(
+          `INSERT INTO whatsapp_channels (
+            id, label, phone_number_id, display_phone_number, access_token, is_active, is_default, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(
+          id,
+          input.label,
+          input.phoneNumberId,
+          input.displayPhoneNumber ?? '',
+          input.accessToken,
+          isActive,
+          isDefault,
+          now
+        );
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const created = await this.getWhatsAppChannelById(id);
+    if (!created) throw new Error('Failed to load newly created WhatsApp channel');
+    return created;
+  }
+
+  async updateWhatsAppChannel(
+    id: string,
+    patch: UpdateWhatsAppChannelInput
+  ): Promise<WhatsAppChannel> {
+    const sets: string[] = [];
+    const values: Array<string | number> = [];
+
+    if (patch.label !== undefined) {
+      sets.push('label = ?');
+      values.push(patch.label);
+    }
+    if (patch.displayPhoneNumber !== undefined) {
+      sets.push('display_phone_number = ?');
+      values.push(patch.displayPhoneNumber);
+    }
+    if (patch.accessToken !== undefined) {
+      sets.push('access_token = ?');
+      values.push(patch.accessToken);
+    }
+    if (patch.isActive !== undefined) {
+      sets.push('is_active = ?');
+      values.push(patch.isActive ? 1 : 0);
+    }
+    if (patch.isDefault !== undefined) {
+      sets.push('is_default = ?');
+      values.push(patch.isDefault ? 1 : 0);
+    }
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (patch.isDefault === true) {
+        this.db.prepare('UPDATE whatsapp_channels SET is_default = 0').run();
+      }
+      if (sets.length > 0) {
+        values.push(id);
+        this.db.prepare(`UPDATE whatsapp_channels SET ${sets.join(', ')} WHERE id = ?`).run(...values);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    const updated = await this.getWhatsAppChannelById(id);
+    if (!updated) throw new Error(`WhatsApp channel not found: ${id}`);
+    return updated;
+  }
+
+  async setDefaultWhatsAppChannel(id: string): Promise<WhatsAppChannel> {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const target = await this.getWhatsAppChannelById(id);
+      if (!target) {
+        this.db.exec('ROLLBACK');
+        throw new Error(`WhatsApp channel not found: ${id}`);
+      }
+      this.db.prepare('UPDATE whatsapp_channels SET is_default = 0').run();
+      this.db.prepare('UPDATE whatsapp_channels SET is_default = 1, is_active = 1 WHERE id = ?').run(id);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    const updated = await this.getWhatsAppChannelById(id);
+    if (!updated) throw new Error(`WhatsApp channel not found: ${id}`);
+    return updated;
+  }
+
+  // Dynamic runtime app settings
+  async listAppSettings(): Promise<AppSetting[]> {
+    const rows = this.db.prepare('SELECT * FROM app_settings ORDER BY key ASC').all() as Array<
+      Record<string, unknown>
+    >;
+    return rows.map((r) => this.mapSetting(r));
+  }
+
+  async getAppSetting(key: string): Promise<AppSetting | null> {
+    const row = this.db.prepare('SELECT * FROM app_settings WHERE key = ?').get(key) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapSetting(row) : null;
+  }
+
+  async upsertAppSetting(key: string, value: string, description?: string): Promise<AppSetting> {
+    const now = new Date().toISOString();
+    const existing = await this.getAppSetting(key);
+    if (existing) {
+      this.db
+        .prepare('UPDATE app_settings SET value = ?, description = ?, updated_at = ? WHERE key = ?')
+        .run(value, description ?? existing.description, now, key);
+    } else {
+      this.db
+        .prepare('INSERT INTO app_settings (key, value, description, updated_at) VALUES (?, ?, ?, ?)')
+        .run(key, value, description ?? '', now);
+    }
+    const updated = await this.getAppSetting(key);
+    if (!updated) throw new Error(`Failed to upsert setting: ${key}`);
+    return updated;
   }
 
   async logChatMessage(input: Omit<ChatMessageLog, 'id' | 'createdAt'>): Promise<ChatMessageLog> {

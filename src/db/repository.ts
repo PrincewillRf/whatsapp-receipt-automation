@@ -1,4 +1,5 @@
 import type {
+  AppSetting,
   Business,
   ChatMessageLog,
   OnboardingStep,
@@ -7,6 +8,7 @@ import type {
   PlanTier,
   Receipt,
   StaffMember,
+  WhatsAppChannel,
 } from '../types.js';
 
 export interface CreateBusinessInput {
@@ -37,8 +39,28 @@ export interface UpdateBusinessInput {
   customMonthlyLimit?: number | null;
   showWatermarkOverride?: boolean | null;
   modeBEnabled?: boolean;
+  receiptCreditsBalance?: number;
+  modeBCreditsBalance?: number;
+  modeBUsedThisMonth?: number;
   onboardingStep?: OnboardingStep;
   pendingAction?: PendingAction;
+}
+
+export interface CreateWhatsAppChannelInput {
+  label: string;
+  phoneNumberId: string;
+  displayPhoneNumber?: string;
+  accessToken: string;
+  isActive?: boolean;
+  isDefault?: boolean;
+}
+
+export interface UpdateWhatsAppChannelInput {
+  label?: string;
+  displayPhoneNumber?: string;
+  accessToken?: string;
+  isActive?: boolean;
+  isDefault?: boolean;
 }
 
 export interface CreateReceiptInput {
@@ -81,6 +103,8 @@ export interface DatabaseRepository {
   listBusinesses(): Promise<Business[]>;
   createBusiness(input: CreateBusinessInput): Promise<Business>;
   updateBusiness(id: string, patch: UpdateBusinessInput): Promise<Business>;
+  /** Transfers a business profile, credits, staff, and receipt history to a new owner phone number. */
+  migrateOwnerPhone(businessId: string, newOwnerPhone: string): Promise<Business>;
 
   // Staff
   listStaff(businessId: string): Promise<StaffMember[]>;
@@ -102,8 +126,23 @@ export interface DatabaseRepository {
   // Billing / payments
   createPayment(input: Omit<PaymentRecord, 'id' | 'createdAt' | 'paidAt'>): Promise<PaymentRecord>;
   getPaymentByReference(reference: string): Promise<PaymentRecord | null>;
-  markPaymentSuccess(reference: string): Promise<{ payment: PaymentRecord; business: Business } | null>;
+  /** Idempotently marks a payment successful and applies either Pro plan upgrade or PAYG credits. */
+  markPaymentSuccess(reference: string): Promise<{ payment: PaymentRecord; business: Business; applied: boolean } | null>;
   listPaymentsByBusiness(businessId: string): Promise<PaymentRecord[]>;
+
+  // Multi-number WhatsApp channels
+  listWhatsAppChannels(): Promise<WhatsAppChannel[]>;
+  getWhatsAppChannelById(id: string): Promise<WhatsAppChannel | null>;
+  getWhatsAppChannelByPhoneNumberId(phoneNumberId: string): Promise<WhatsAppChannel | null>;
+  getDefaultWhatsAppChannel(): Promise<WhatsAppChannel | null>;
+  createWhatsAppChannel(input: CreateWhatsAppChannelInput): Promise<WhatsAppChannel>;
+  updateWhatsAppChannel(id: string, patch: UpdateWhatsAppChannelInput): Promise<WhatsAppChannel>;
+  setDefaultWhatsAppChannel(id: string): Promise<WhatsAppChannel>;
+
+  // Dynamic runtime app settings
+  listAppSettings(): Promise<AppSetting[]>;
+  getAppSetting(key: string): Promise<AppSetting | null>;
+  upsertAppSetting(key: string, value: string, description?: string): Promise<AppSetting>;
 
   // Chat logs (for simulator & audit trail)
   logChatMessage(input: Omit<ChatMessageLog, 'id' | 'createdAt'>): Promise<ChatMessageLog>;

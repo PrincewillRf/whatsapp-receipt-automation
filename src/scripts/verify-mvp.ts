@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  addWhatsAppChannel,
+  resolveWhatsAppChannel,
+  switchDefaultWhatsAppChannel,
+  updateWhatsAppChannelRecord,
+} from '../channels/whatsappChannels.js';
+import {
+  getPricingConfig,
+  updateAppSettings,
+} from '../config/settings.js';
 import { SqliteRepository } from '../db/sqlite.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
 import { parseSaleMessageDeterministic } from '../services/parser.js';
 
 async function run() {
-  console.log('--- SlipBot MVP Verification Suite ---');
+  console.log('--- SlipBot MVP + Phase 1 Verification Suite ---');
 
   // 1. Parser Tests
   const p1 = parseSaleMessageDeterministic(
@@ -56,6 +66,55 @@ async function run() {
   const db = new SqliteRepository(testDbPath);
   await db.init();
 
+  // 2a. Dynamic app_settings seeded defaults + caching/invalidation
+  const initialPricing = await getPricingConfig(db);
+  assert.equal(initialPricing.proMonthlyPriceNgn, 3500);
+  assert.equal(initialPricing.proModeBMonthlyCap, 50);
+  assert.equal(initialPricing.paygStarterPriceNgn, 1000);
+  assert.equal(initialPricing.paygStarterCredits, 50);
+  assert.equal(initialPricing.paygStarterModeB, 0);
+  assert.equal(initialPricing.paygGrowthPriceNgn, 2000);
+  assert.equal(initialPricing.paygGrowthCredits, 120);
+  assert.equal(initialPricing.paygGrowthModeB, 20);
+  assert.equal(initialPricing.paygModeBAddonPriceNgn, 1500);
+  assert.equal(initialPricing.paygModeBAddonCredits, 100);
+
+  const updatedPricing = await updateAppSettings(db, { pro_monthly_price_ngn: 4000 });
+  assert.equal(updatedPricing.proMonthlyPriceNgn, 4000);
+  const cachedPricing = await getPricingConfig(db);
+  assert.equal(cachedPricing.proMonthlyPriceNgn, 4000);
+  await updateAppSettings(db, { pro_monthly_price_ngn: 3500 });
+  console.log('✓ app_settings defaults seeded & cache invalidates on update');
+
+  // 2b. Multi-number WhatsApp channel routing
+  const ch1 = await addWhatsAppChannel(db, {
+    label: 'Lagos Main',
+    phoneNumberId: '100111222',
+    displayPhoneNumber: '+234 801 000 0001',
+    accessToken: 'EAAG-token-line-one-secret',
+  });
+  const ch2 = await addWhatsAppChannel(db, {
+    label: 'Abuja Line',
+    phoneNumberId: '200333444',
+    displayPhoneNumber: '+234 802 000 0002',
+    accessToken: 'EAAG-token-line-two-secret',
+  });
+  assert.equal(ch1.isDefault, true);
+  assert.equal(ch2.isDefault, false);
+
+  const routeToCh2 = await resolveWhatsAppChannel(db, '200333444');
+  assert.equal(routeToCh2?.phoneNumberId, '200333444');
+  assert.equal(routeToCh2?.accessToken, 'EAAG-token-line-two-secret');
+
+  await switchDefaultWhatsAppChannel(db, ch2.id);
+  const defaultNow = await resolveWhatsAppChannel(db);
+  assert.equal(defaultNow?.phoneNumberId, '200333444');
+
+  await updateWhatsAppChannelRecord(db, ch1.id, { isActive: false });
+  const fallbackFromInactive = await resolveWhatsAppChannel(db, '100111222');
+  assert.equal(fallbackFromInactive?.phoneNumberId, '200333444');
+  console.log('✓ whatsapp_channels routing, default switch & inactive fallback work');
+
   const owner = '2348030001111';
   const send = async (phone: string, text: string) =>
     handleIncomingBotMessage(db, { senderPhone: phone, text, channel: 'simulator' });
@@ -99,34 +158,121 @@ async function run() {
   r = await send(owner, 'ADD STAFF 08035556666');
   assert.match(r[0].text || '', /Pro/i);
 
+  // 2c. Free tier PAYG billing: beyond custom free limit (1), blocked with 0 credits
+  let biz = (await db.getBusinessByOwnerPhone(owner))!;
+  await db.updateBusiness(biz.id, { customMonthlyLimit: 1 });
+  r = await send(owner, 'Bola - 1x Hat at 5,000 cash');
+  assert.equal(r[0].type, 'text');
+  assert.match(r[0].text || '', /UPGRADE/i);
+  assert.match(r[0].text || '', /BUY CREDITS|BUY STARTER/i);
+
+  // BUY STARTER -> idempotent payment completion adds 50 receipt credits
+  r = await send(owner, 'BUY STARTER');
+  const starterRef = (r[0].text || '').match(/SLIP-[A-Z0-9-]+/);
+  assert.ok(starterRef);
+  const starterPay = await db.getPaymentByReference(starterRef[0]);
+  assert.equal(starterPay?.purchaseType, 'payg_starter');
+  assert.equal(starterPay?.credits, 50);
+  assert.equal(starterPay?.metadata.credits, 50);
+
+  const firstApply = await db.markPaymentSuccess(starterRef[0]);
+  const secondApply = await db.markPaymentSuccess(starterRef[0]);
+  assert.equal(firstApply?.applied, true);
+  assert.equal(secondApply?.applied, false);
+  assert.equal(secondApply?.business.receiptCreditsBalance, 50);
+
+  // Issuing receipt beyond Free limit spends 1 credit & removes watermark!
+  r = await send(owner, 'Bola - 1x Hat at 5,000 cash');
+  assert.equal(r[0].type, 'image');
+  assert.equal(r[0].receipt?.showWatermark, false);
+  biz = (await db.getBusinessByOwnerPhone(owner))!;
+  assert.equal(biz.receiptCreditsBalance, 49);
+  console.log('✓ Free tier PAYG credit pack (BUY STARTER) grants credits idempotently & removes watermark');
+
+  // BUY GROWTH & BUY MODEB metadata check
+  r = await send(owner, 'BUY GROWTH');
+  const growthRef = (r[0].text || '').match(/SLIP-[A-Z0-9-]+/);
+  assert.ok(growthRef);
+  const growthRes = await db.markPaymentSuccess(growthRef[0]);
+  assert.equal(growthRes?.business.receiptCreditsBalance, 169); // 49 + 120
+  assert.equal(growthRes?.business.modeBCreditsBalance, 20);
+
+  r = await send(owner, 'BUY MODEB');
+  const modeBRef = (r[0].text || '').match(/SLIP-[A-Z0-9-]+/);
+  assert.ok(modeBRef);
+  const modeBRes = await db.markPaymentSuccess(modeBRef[0]);
+  assert.equal(modeBRes?.business.modeBCreditsBalance, 120); // 20 + 100
+  console.log('✓ BUY GROWTH & BUY MODEB credit packs applied accurately');
+
   // UPGRADE -> mark paid -> Pro unlocked -> watermark removed!
   r = await send(owner, 'UPGRADE');
+  assert.match(r[0].text || '', /₦3,500/);
   assert.match(r[0].text || '', /checkout\/SLIP-/);
   const refMatch = (r[0].text || '').match(/SLIP-[A-Z0-9-]+/);
   assert.ok(refMatch);
   await db.markPaymentSuccess(refMatch[0]);
 
+  await db.updateBusiness(biz.id, { customMonthlyLimit: null });
   r = await send(
     owner,
     'Chidi Eze bought 1x Leather Boots at 85k, delivery 4,000, discount 5,000. Card paid.'
   );
   assert.equal(r[0].type, 'image');
-  assert.equal(r[0].receipt?.receiptNumber, 'RCP-0002');
+  assert.equal(r[0].receipt?.receiptNumber, 'RCP-0003');
   assert.equal(r[0].receipt?.total, 84000);
   assert.equal(r[0].receipt?.showWatermark, false);
   fs.writeFileSync(path.join(tmpDir, 'sample-naira-pro.png'), r[0].imageBuffer!);
   console.log(`✓ Upgraded to Pro -> watermark REMOVED (${Math.round(r[0].imageBuffer!.length / 1024)} KB)`);
+
+  // 2d. Mode B consumption order: Pro cap -> mode_b_credits_balance -> Mode A fallback
+  await db.updateBusiness(biz.id, {
+    modeBEnabled: true,
+    modeBUsedThisMonth: 49, // 1 left in Pro monthly cap (50)
+    modeBCreditsBalance: 1, // 1 PAYG Mode B credit
+  });
+
+  // 1st Mode B send consumes Pro cap (49 -> 50)
+  r = await send(owner, 'Sold 1x Bag - 15,000 to Amaka. Customer phone 08031234567. Transfer paid.');
+  assert.equal(r[0].receipt?.deliveryMode, 'mode_b');
+  biz = (await db.getBusinessByOwnerPhone(owner))!;
+  assert.equal(biz.modeBUsedThisMonth, 50);
+  assert.equal(biz.modeBCreditsBalance, 1);
+
+  // 2nd Mode B send consumes PAYG credit (1 -> 0)
+  r = await send(owner, 'Sold 1x Belt - 8,000 to Amaka. Customer phone 08031234567. Transfer paid.');
+  assert.equal(r[0].receipt?.deliveryMode, 'mode_b');
+  biz = (await db.getBusinessByOwnerPhone(owner))!;
+  assert.equal(biz.modeBUsedThisMonth, 50);
+  assert.equal(biz.modeBCreditsBalance, 0);
+
+  // 3rd Mode B send falls back to Mode A with BUY MODEB notice
+  r = await send(owner, 'Sold 1x Wallet - 6,000 to Amaka. Customer phone 08031234567. Transfer paid.');
+  assert.equal(r[0].receipt?.deliveryMode, 'mode_a');
+  assert.equal(r[0].customerDelivery?.status, 'fallback_mode_a');
+  assert.match(r[0].caption || '', /BUY MODEB/i);
+  console.log('✓ Mode B cap -> credit balance -> automatic Mode A fallback verified');
 
   // Staff allowed on Pro plan
   r = await send(owner, 'ADD STAFF 08035556666 Tunde');
   assert.match(r[0].text || '', /Added/i);
   r = await send('2348035556666', 'Walkin - 1x Cap at 7,500 cash');
   assert.equal(r[0].type, 'image');
-  assert.equal(r[0].receipt?.receiptNumber, 'RCP-0003');
-  console.log('✓ Staff account issued receipt RCP-0003 under owner business');
+  console.log('✓ Staff account issued receipt under owner business');
+
+  // 2e. Owner Number Migration preserves profile, credits, and receipt history
+  const migratedOwner = '2348099998888';
+  const beforeReceipts = await db.listReceiptsByBusiness(biz.id);
+  const migrated = await db.migrateOwnerPhone(biz.id, migratedOwner);
+  assert.equal(migrated.ownerPhone, migratedOwner);
+  assert.equal(migrated.receiptCreditsBalance, biz.receiptCreditsBalance);
+  const afterReceipts = await db.listReceiptsByBusiness(migrated.id);
+  assert.equal(afterReceipts.length, beforeReceipts.length);
+
+  r = await send(migratedOwner, 'PLAN');
+  assert.match(r[0].text || '', /Ada Kicks Test/i);
+  console.log('✓ Owner phone migration preserves business profile, credits, and receipt history');
 
   // Custom currency override (GBP £)
-  const biz = (await db.getBusinessByOwnerPhone(owner))!;
   await db.updateBusiness(biz.id, {
     currencyCode: 'GBP',
     currencySymbol: '£',
@@ -134,7 +280,7 @@ async function run() {
     receiptPrefix: 'LDN',
     name: 'Kemi London Studio',
   });
-  r = await send(owner, 'Sarah bought 1x Silk Scarf at 45, 2x Linen Tote at 32. Shipping 6. Card.');
+  r = await send(migratedOwner, 'Sarah bought 1x Silk Scarf at 45, 2x Linen Tote at 32. Shipping 6. Card.');
   assert.equal(r[0].type, 'image');
   assert.equal(r[0].receipt?.currencySymbol, '£');
   assert.equal(r[0].receipt?.total, 115);

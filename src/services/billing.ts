@@ -1,19 +1,46 @@
 import crypto from 'node:crypto';
+import { buildBillingCatalog } from '../billing/wallet.js';
 import { config } from '../config.js';
+import { getPricingConfig } from '../config/settings.js';
 import type { DatabaseRepository } from '../db/repository.js';
-import type { Business, PaymentRecord, PlanTier } from '../types.js';
+import type {
+  Business,
+  PaymentMetadata,
+  PaymentRecord,
+  PlanTier,
+  PurchaseType,
+} from '../types.js';
 
 export function isPaystackConfigured(): boolean {
   return Boolean(config.paystack.secretKey && config.paystack.secretKey.startsWith('sk_'));
 }
 
-export async function createUpgradeCheckout(
+/**
+ * Creates a Paystack (or local sandbox) checkout session for either a Pro
+ * subscription or a PAYG credit pack using live pricing from `app_settings`.
+ *
+ * Metadata attached to Paystack and stored locally:
+ * `{ businessId, purchaseType, credits, modeBCredits }`.
+ */
+export async function createBillingCheckout(
   db: DatabaseRepository,
   business: Business,
-  planTarget: PlanTier = 'pro'
+  purchaseType: PurchaseType = 'pro_subscription'
 ): Promise<PaymentRecord> {
+  const pricing = await getPricingConfig(db);
+  const catalog = buildBillingCatalog(pricing);
+  const item = catalog[purchaseType];
   const reference = `SLIP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-  const amountNgn = config.proMonthlyPriceNgn;
+  const planTarget: PlanTier = item.planTarget ?? business.plan;
+
+  const metadata: PaymentMetadata = {
+    businessId: business.id,
+    ownerPhone: business.ownerPhone,
+    purchaseType: item.purchaseType,
+    credits: item.credits,
+    modeBCredits: item.modeBCredits,
+    planTarget,
+  };
 
   if (isPaystackConfigured()) {
     try {
@@ -25,14 +52,16 @@ export async function createUpgradeCheckout(
         },
         body: JSON.stringify({
           email: `${business.ownerPhone}@${config.platformName.toLowerCase().replace(/\s+/g, '')}.app`,
-          amount: Math.round(amountNgn * 100), // Paystack expects kobo
+          amount: Math.round(item.amountNgn * 100), // Paystack expects kobo
           reference,
           currency: 'NGN',
           callback_url: `${config.publicBaseUrl}/checkout/${reference}?callback=1`,
           metadata: {
-            businessId: business.id,
+            businessId: metadata.businessId,
+            purchaseType: metadata.purchaseType,
+            credits: metadata.credits,
+            modeBCredits: metadata.modeBCredits,
             ownerPhone: business.ownerPhone,
-            planTarget,
           },
         }),
       });
@@ -47,10 +76,14 @@ export async function createUpgradeCheckout(
           businessId: business.id,
           reference,
           provider: 'paystack',
-          amountNgn,
+          amountNgn: item.amountNgn,
           status: 'pending',
           checkoutUrl: payload.data.authorization_url,
           planTarget,
+          purchaseType: item.purchaseType,
+          credits: item.credits,
+          modeBCredits: item.modeBCredits,
+          metadata,
         });
       }
     } catch (err) {
@@ -64,11 +97,50 @@ export async function createUpgradeCheckout(
     businessId: business.id,
     reference,
     provider: 'sandbox',
-    amountNgn,
+    amountNgn: item.amountNgn,
     status: 'pending',
     checkoutUrl,
     planTarget,
+    purchaseType: item.purchaseType,
+    credits: item.credits,
+    modeBCredits: item.modeBCredits,
+    metadata,
   });
+}
+
+/** Backwards-compatible wrapper for creating a Pro monthly subscription checkout. */
+export async function createUpgradeCheckout(
+  db: DatabaseRepository,
+  business: Business,
+  _planTarget: PlanTier = 'pro'
+): Promise<PaymentRecord> {
+  return createBillingCheckout(db, business, 'pro_subscription');
+}
+
+export function formatPaymentSuccessMessage(payment: PaymentRecord, business: Business): string {
+  if (payment.purchaseType === 'pro_subscription') {
+    return [
+      `🎉 Payment confirmed (${payment.reference})! *${business.name}* is now on *${config.proPlanLabel}*.`,
+      ``,
+      `• Unlimited watermark-free Mode A receipts`,
+      `• Monthly Mode B direct sends included`,
+      `• Staff accounts enabled (\`ADD STAFF 0803...\`)`,
+    ].join('\n');
+  }
+
+  const parts: string[] = [];
+  if (payment.credits > 0) parts.push(`+${payment.credits} receipt credit${payment.credits === 1 ? '' : 's'}`);
+  if (payment.modeBCredits > 0) {
+    parts.push(`+${payment.modeBCredits} Mode B credit${payment.modeBCredits === 1 ? '' : 's'}`);
+  }
+  const summary = parts.length > 0 ? parts.join(' & ') : 'credits added';
+
+  return [
+    `🎉 Payment confirmed (${payment.reference}) for *${business.name}*!`,
+    `Top-up applied: *${summary}*`,
+    `• Receipt Credits Balance: *${business.receiptCreditsBalance}*`,
+    `• Mode B Credits Balance: *${business.modeBCreditsBalance}*`,
+  ].join('\n');
 }
 
 export function verifyPaystackSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean {

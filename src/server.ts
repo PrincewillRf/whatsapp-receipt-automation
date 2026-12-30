@@ -1,20 +1,32 @@
 import express, { type Request } from 'express';
 import path from 'node:path';
+import {
+  hasLiveWhatsAppChannel,
+  seedDefaultChannelFromEnv,
+} from './channels/whatsappChannels.js';
 import { config } from './config.js';
+import { ensureDefaultSettings } from './config/settings.js';
 import { getDb, getDbMode } from './db/index.js';
 import { adminRouter } from './routes/admin.js';
 import { publicRouter } from './routes/public.js';
 import { simulatorRouter } from './routes/simulator.js';
 import { webhooksRouter } from './routes/webhooks.js';
 import { isPaystackConfigured } from './services/billing.js';
-import { isWhatsAppConfigured } from './services/whatsapp.js';
 
 interface RawBodyRequest extends Request {
   rawBody?: Buffer;
 }
 
 async function start(): Promise<void> {
-  await getDb();
+  const db = await getDb();
+  await ensureDefaultSettings(db);
+  const seededChannel = await seedDefaultChannelFromEnv(db);
+  if (seededChannel) {
+    console.log(
+      `Seeded default WhatsApp channel from .env: ${seededChannel.label} (${seededChannel.phoneNumberId})`
+    );
+  }
+  const waLive = await hasLiveWhatsAppChannel(db);
 
   const app = express();
   app.use(
@@ -47,7 +59,7 @@ async function start(): Promise<void> {
     console.log(`  ║  Simulator & Admin : http://localhost:${String(config.port).padEnd(14)} ║`);
     console.log(`  ║  Database          : ${getDbMode().toUpperCase().padEnd(31)} ║`);
     console.log(`  ║  Default Currency  : ${`${config.defaultCurrencyCode} (${config.defaultCurrencySymbol})`.padEnd(31)} ║`);
-    console.log(`  ║  WhatsApp API      : ${(isWhatsAppConfigured() ? 'LIVE' : 'SIMULATOR MODE').padEnd(31)} ║`);
+    console.log(`  ║  WhatsApp API      : ${(waLive ? 'LIVE (MULTI-CHANNEL)' : 'SIMULATOR MODE').padEnd(31)} ║`);
     console.log(`  ║  Paystack Billing  : ${(isPaystackConfigured() ? 'LIVE' : 'SANDBOX CHECKOUT').padEnd(31)} ║`);
     console.log(`  ╚══════════════════════════════════════════════════════╝`);
     console.log('');

@@ -1,7 +1,8 @@
 import { Router, type Request } from 'express';
+import { resolveWhatsAppChannel } from '../channels/whatsappChannels.js';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
-import { verifyPaystackSignature } from '../services/billing.js';
+import { formatPaymentSuccessMessage, verifyPaystackSignature } from '../services/billing.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
 import {
   downloadWhatsAppMedia,
@@ -29,7 +30,7 @@ webhooksRouter.get('/whatsapp', (req, res) => {
   res.status(403).send('Forbidden');
 });
 
-// Meta WhatsApp incoming message handler
+// Meta WhatsApp incoming message handler (dynamic multi-number routing)
 webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
   const signature = req.header('x-hub-signature-256');
   if (req.rawBody && !verifyWhatsAppSignature(req.rawBody, signature)) {
@@ -45,6 +46,7 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
     const entries = (req.body?.entry ?? []) as Array<{
       changes?: Array<{
         value?: {
+          metadata?: { phone_number_id?: string; display_phone_number?: string };
           contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
           messages?: Array<{
             from: string;
@@ -59,6 +61,8 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
     for (const entry of entries) {
       for (const change of entry.changes ?? []) {
         const value = change.value;
+        const incomingPhoneNumberId = value?.metadata?.phone_number_id;
+        const channelCreds = await resolveWhatsAppChannel(db, incomingPhoneNumberId);
         const contactName = value?.contacts?.[0]?.profile?.name;
 
         for (const message of value?.messages ?? []) {
@@ -70,7 +74,7 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
             text = message.text?.body ?? '';
           } else if (message.type === 'image' && message.image?.id) {
             text = message.image.caption ?? '';
-            const media = await downloadWhatsAppMedia(message.image.id);
+            const media = await downloadWhatsAppMedia(message.image.id, channelCreds);
             if (media) {
               imageBuffer = media.buffer;
               imageMimeType = media.mimeType;
@@ -86,6 +90,7 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
             imageMimeType,
             profileName: contactName,
             channel: 'whatsapp',
+            whatsappPhoneNumberId: incomingPhoneNumberId,
           });
 
           for (const reply of replies) {
@@ -94,10 +99,11 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
                 reply.to,
                 reply.imageBuffer,
                 reply.caption ?? '',
-                `${reply.receipt?.receiptNumber ?? 'receipt'}.png`
+                `${reply.receipt?.receiptNumber ?? 'receipt'}.png`,
+                channelCreds
               );
             } else if (reply.text) {
-              await sendWhatsAppText(reply.to, reply.text);
+              await sendWhatsAppText(reply.to, reply.text, channelCreds);
             }
           }
         }
@@ -108,7 +114,7 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
   }
 });
 
-// Paystack charge.success webhook -> auto-upgrade business to Pro!
+// Paystack charge.success webhook -> idempotently upgrade Pro OR credit PAYG wallet
 webhooksRouter.post('/paystack', async (req: RawBodyRequest, res) => {
   const sig = req.header('x-paystack-signature');
   if (config.paystack.secretKey && (!req.rawBody || !verifyPaystackSignature(req.rawBody, sig))) {
@@ -124,11 +130,19 @@ webhooksRouter.post('/paystack', async (req: RawBodyRequest, res) => {
   if (event?.event === 'charge.success' && event.data?.reference) {
     const db = await getDb();
     const result = await db.markPaymentSuccess(event.data.reference);
-    if (result) {
-      await sendWhatsAppText(
-        result.business.ownerPhone,
-        `🎉 Payment confirmed (${result.payment.reference})! *${result.business.name}* is now on *${config.proPlanLabel}* — unlimited receipts & watermark removed.`
-      );
+    if (result && result.applied) {
+      const channelCreds = await resolveWhatsAppChannel(db);
+      const msg = formatPaymentSuccessMessage(result.payment, result.business);
+      await db.logChatMessage({
+        businessId: result.business.id,
+        senderPhone: result.business.ownerPhone,
+        direction: 'out',
+        messageType: 'text',
+        body: msg,
+        mediaUrl: null,
+        receiptNumber: null,
+      });
+      await sendWhatsAppText(result.business.ownerPhone, msg, channelCreds);
     }
   }
 

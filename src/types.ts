@@ -1,5 +1,11 @@
 export type PlanTier = 'free' | 'pro' | 'enterprise';
 
+export type PurchaseType =
+  | 'pro_subscription'
+  | 'payg_starter'
+  | 'payg_growth'
+  | 'payg_mode_b_addon';
+
 export type OnboardingStep =
   | 'name'
   | 'contact'
@@ -38,10 +44,57 @@ export interface Business {
   showWatermarkOverride: boolean | null;
   /** Pro Mode B: direct send to customer WhatsApp using Utility template. */
   modeBEnabled: boolean;
+  /** PAYG receipt credits usable beyond the free monthly limit (watermark-free). */
+  receiptCreditsBalance: number;
+  /** PAYG Mode B direct-send credits usable after Pro monthly Mode B cap is exhausted. */
+  modeBCreditsBalance: number;
+  /** Number of Mode B direct sends consumed against the current month's Pro cap. */
+  modeBUsedThisMonth: number;
   onboardingStep: OnboardingStep;
   pendingAction: PendingAction;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WhatsAppChannel {
+  id: string;
+  label: string;
+  phoneNumberId: string;
+  displayPhoneNumber: string;
+  accessToken: string;
+  isActive: boolean;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface AppSetting {
+  key: string;
+  value: string;
+  description: string;
+  updatedAt: string;
+}
+
+export interface PricingConfig {
+  proMonthlyPriceNgn: number;
+  proModeBMonthlyCap: number;
+  paygStarterPriceNgn: number;
+  paygStarterCredits: number;
+  paygStarterModeB: number;
+  paygGrowthPriceNgn: number;
+  paygGrowthCredits: number;
+  paygGrowthModeB: number;
+  paygModeBAddonPriceNgn: number;
+  paygModeBAddonCredits: number;
+}
+
+export interface BillingCatalogItem {
+  purchaseType: PurchaseType;
+  command: string;
+  label: string;
+  amountNgn: number;
+  credits: number;
+  modeBCredits: number;
+  planTarget: PlanTier | null;
 }
 
 export interface StaffMember {
@@ -83,6 +136,15 @@ export interface Receipt {
   createdAt: string;
 }
 
+export interface PaymentMetadata {
+  businessId: string;
+  ownerPhone?: string;
+  purchaseType: PurchaseType;
+  credits: number;
+  modeBCredits: number;
+  planTarget?: PlanTier;
+}
+
 export interface PaymentRecord {
   id: string;
   businessId: string;
@@ -92,6 +154,10 @@ export interface PaymentRecord {
   status: 'pending' | 'success' | 'failed';
   checkoutUrl: string;
   planTarget: PlanTier;
+  purchaseType: PurchaseType;
+  credits: number;
+  modeBCredits: number;
+  metadata: PaymentMetadata;
   createdAt: string;
   paidAt: string | null;
 }
@@ -115,6 +181,8 @@ export interface IncomingBotMessage {
   imageMimeType?: string;
   profileName?: string;
   channel: 'whatsapp' | 'simulator';
+  /** Meta phone_number_id that received this message (used for multi-number reply routing). */
+  whatsappPhoneNumberId?: string;
 }
 
 export interface OutgoingBotReply {
@@ -139,7 +207,7 @@ export interface OutgoingBotReply {
   /** When Mode B sends directly to customer, record the secondary message too. */
   customerDelivery?: {
     to: string;
-    status: 'sent' | 'queued_no_meta_creds' | 'skipped';
+    status: 'sent' | 'queued_no_meta_creds' | 'skipped' | 'fallback_mode_a';
     detail: string;
   };
 }
@@ -163,4 +231,10 @@ export interface BusinessQuota {
   remaining: number | null;
   showWatermark: boolean;
   canGenerate: boolean;
+  receiptCreditsBalance: number;
+  modeBCreditsBalance: number;
+  modeBUsedThisMonth: number;
+  modeBMonthlyCap: number;
+  modeBMonthlyRemaining: number;
+  nextReceiptUsesCredit: boolean;
 }

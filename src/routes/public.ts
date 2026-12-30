@@ -1,9 +1,12 @@
 import { Router } from 'express';
+import { buildBillingCatalog } from '../billing/wallet.js';
+import { hasLiveWhatsAppChannel, resolveWhatsAppChannel } from '../channels/whatsappChannels.js';
 import { config } from '../config.js';
+import { getPricingConfig } from '../config/settings.js';
 import { getDb, getDbMode } from '../db/index.js';
-import { isPaystackConfigured } from '../services/billing.js';
+import { formatPaymentSuccessMessage, isPaystackConfigured } from '../services/billing.js';
 import { getReceiptPngOrRegenerate } from '../services/botEngine.js';
-import { isWhatsAppConfigured, sendWhatsAppText } from '../services/whatsapp.js';
+import { sendWhatsAppText } from '../services/whatsapp.js';
 import { formatMoney } from '../utils/currency.js';
 
 export const publicRouter = Router();
@@ -19,12 +22,17 @@ function escapeHtml(input: string): string {
 
 publicRouter.get('/health', async (_req, res) => {
   const db = await getDb();
-  const stats = await db.getPlatformStats();
+  const [stats, waLive, channels] = await Promise.all([
+    db.getPlatformStats(),
+    hasLiveWhatsAppChannel(db),
+    db.listWhatsAppChannels(),
+  ]);
   res.json({
     ok: true,
     platform: config.platformName,
     dbMode: getDbMode(),
-    whatsappMode: isWhatsAppConfigured() ? 'live' : 'simulator',
+    whatsappMode: waLive ? 'live' : 'simulator',
+    activeWhatsAppChannels: channels.filter((c) => c.isActive).length,
     billingMode: isPaystackConfigured() ? 'paystack-live' : 'sandbox',
     aiParserEnabled: Boolean(config.openai.apiKey),
     defaultCurrency: `${config.defaultCurrencyCode} (${config.defaultCurrencySymbol})`,
@@ -165,21 +173,39 @@ publicRouter.get('/checkout/:reference', async (req, res) => {
     res.status(404).send('Checkout session not found.');
     return;
   }
-  const business = await db.getBusinessById(payment.businessId);
+  const [business, pricing] = await Promise.all([
+    db.getBusinessById(payment.businessId),
+    getPricingConfig(db),
+  ]);
+  const item = buildBillingCatalog(pricing)[payment.purchaseType];
   const priceStr = formatMoney(payment.amountNgn, '₦', 'NGN');
+  const isPro = payment.purchaseType === 'pro_subscription';
+
+  const features: string[] = isPro
+    ? [
+        'Unlimited watermark-free Mode A PNG receipts',
+        `${pricing.proModeBMonthlyCap} Mode B direct-to-customer sends per month`,
+        'Add staff WhatsApp numbers',
+        'Weekly & monthly sales summaries',
+      ]
+    : [
+        payment.credits > 0 ? `${payment.credits} watermark-free receipt credits (never expire)` : '',
+        payment.modeBCredits > 0 ? `${payment.modeBCredits} Mode B direct-to-customer sends` : '',
+        'No monthly commitment — top up anytime',
+      ].filter(Boolean);
 
   res.type('html').send(`<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Upgrade ${escapeHtml(business?.name || '')} — ${escapeHtml(config.platformName)}</title>
+  <title>Checkout ${escapeHtml(business?.name || '')} — ${escapeHtml(config.platformName)}</title>
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; min-height: 100vh; display: grid; place-items: center; padding: 24px; }
     .card { width: 100%; max-width: 440px; background: #ffffff; color: #0f172a; border-radius: 20px; padding: 28px; box-shadow: 0 24px 60px rgba(0,0,0,0.35); }
     .tag { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; padding: 4px 10px; border-radius: 999px; background: #e6f7f5; color: #0f766e; margin-bottom: 12px; }
-    h1 { margin: 0 0 6px; font-size: 22px; }
+    h1 { margin: 0 0 6px; font-size: 20px; }
     p { margin: 0 0 18px; color: #475569; font-size: 14px; line-height: 1.5; }
     .price { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 14px; padding: 16px; margin-bottom: 18px; display: flex; justify-content: space-between; align-items: baseline; }
     .price .amt { font-size: 28px; font-weight: 800; color: #0f766e; }
@@ -194,18 +220,17 @@ publicRouter.get('/checkout/:reference', async (req, res) => {
 <body>
   <div class="card">
     <div class="tag">${payment.provider === 'sandbox' ? 'Sandbox Checkout' : 'Paystack Billing'}</div>
-    <h1>${escapeHtml(config.proPlanLabel)}</h1>
-    <p>Upgrading <strong>${escapeHtml(business?.name || 'Business')}</strong> (${escapeHtml(business?.ownerPhone || '')})</p>
-    <div class="price"><span>Monthly Total</span><span class="amt">${escapeHtml(priceStr)}</span></div>
-    <ul>
-      <li>Unlimited branded PNG receipts</li>
-      <li>No "Powered by ${escapeHtml(config.platformName)}" watermark</li>
-      <li>Add staff WhatsApp numbers</li>
-      <li>Weekly & monthly sales summaries</li>
-    </ul>
+    <h1>${escapeHtml(item.label)}</h1>
+    <p>For <strong>${escapeHtml(business?.name || 'Business')}</strong> (${escapeHtml(business?.ownerPhone || '')})</p>
+    <div class="price"><span>${isPro ? 'Monthly Total' : 'One-Time Pack'}</span><span class="amt">${escapeHtml(priceStr)}</span></div>
+    <ul>${features.map((f) => `<li>${escapeHtml(f)}</li>`).join('')}</ul>
     ${
       payment.status === 'success'
-        ? `<div class="done"><strong>✅ Payment confirmed!</strong><br/>Your account is now on <strong>PRO</strong>. Go back to WhatsApp and generate a watermark-free receipt right away.</div>
+        ? `<div class="done"><strong>✅ Payment confirmed!</strong><br/>${
+            isPro
+              ? 'Your account is now on <strong>PRO</strong>.'
+              : `Added <strong>${payment.credits} receipt</strong> &amp; <strong>${payment.modeBCredits} Mode B</strong> credits to your wallet.`
+          } Go back to WhatsApp to continue.</div>
            <a class="back" href="/">← Return to WhatsApp Simulator</a>`
         : `<form method="POST" action="/checkout/${escapeHtml(payment.reference)}/complete">
              <button type="submit">Simulate Instant Paystack Payment (${escapeHtml(priceStr)})</button>
@@ -226,17 +251,20 @@ publicRouter.post('/checkout/:reference/complete', async (req, res) => {
     return;
   }
 
-  const msg = `🎉 Payment received (${result.payment.reference})! *${result.business.name}* is now upgraded to *${config.proPlanLabel}*.\n\n• Unlimited receipts unlocked\n• Watermark removed\n• Staff accounts enabled (\`ADD STAFF 0803...\`)`;
-  await db.logChatMessage({
-    businessId: result.business.id,
-    senderPhone: result.business.ownerPhone,
-    direction: 'out',
-    messageType: 'text',
-    body: msg,
-    mediaUrl: null,
-    receiptNumber: null,
-  });
-  await sendWhatsAppText(result.business.ownerPhone, msg);
+  if (result.applied) {
+    const channelCreds = await resolveWhatsAppChannel(db);
+    const msg = formatPaymentSuccessMessage(result.payment, result.business);
+    await db.logChatMessage({
+      businessId: result.business.id,
+      senderPhone: result.business.ownerPhone,
+      direction: 'out',
+      messageType: 'text',
+      body: msg,
+      mediaUrl: null,
+      receiptNumber: null,
+    });
+    await sendWhatsAppText(result.business.ownerPhone, msg, channelCreds);
+  }
 
   res.redirect(`/checkout/${encodeURIComponent(req.params.reference)}`);
 });

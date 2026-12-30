@@ -18,11 +18,19 @@ CREATE TABLE IF NOT EXISTS businesses (
   custom_monthly_limit INTEGER,
   show_watermark_override BOOLEAN,
   mode_b_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  receipt_credits_balance INTEGER NOT NULL DEFAULT 0,
+  mode_b_credits_balance INTEGER NOT NULL DEFAULT 0,
+  mode_b_used_this_month INTEGER NOT NULL DEFAULT 0,
   onboarding_step TEXT NOT NULL DEFAULT 'name',
   pending_action_json JSONB NOT NULL DEFAULT '{"type":"none"}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Safe idempotent upgrades for existing deployments
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS receipt_credits_balance INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS mode_b_credits_balance INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS mode_b_used_this_month INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS staff_members (
   id TEXT PRIMARY KEY,
@@ -69,9 +77,19 @@ CREATE TABLE IF NOT EXISTS payments (
   status TEXT NOT NULL DEFAULT 'pending',
   checkout_url TEXT NOT NULL,
   plan_target TEXT NOT NULL DEFAULT 'pro',
+  purchase_type TEXT NOT NULL DEFAULT 'pro_subscription',
+  receipt_credits INTEGER NOT NULL DEFAULT 0,
+  mode_b_credits INTEGER NOT NULL DEFAULT 0,
+  metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   paid_at TIMESTAMPTZ
 );
+
+-- Safe idempotent upgrades for existing deployments
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS purchase_type TEXT NOT NULL DEFAULT 'pro_subscription';
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS receipt_credits INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS mode_b_credits INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS metadata_json JSONB NOT NULL DEFAULT '{}'::jsonb;
 
 CREATE TABLE IF NOT EXISTS chat_logs (
   id TEXT PRIMARY KEY,
@@ -87,3 +105,35 @@ CREATE TABLE IF NOT EXISTS chat_logs (
 
 CREATE INDEX IF NOT EXISTS idx_chat_logs_sender_created
   ON chat_logs(sender_phone, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS whatsapp_channels (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  phone_number_id TEXT NOT NULL UNIQUE,
+  display_phone_number TEXT NOT NULL DEFAULT '',
+  access_token TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Seed default pricing & quota rules (never overwrite admin edits)
+INSERT INTO app_settings (key, value, description) VALUES
+  ('pro_monthly_price_ngn', '3500', 'Monthly price for Pro subscription in NGN'),
+  ('pro_mode_b_monthly_cap', '50', 'Included monthly Mode B direct sends for Pro businesses'),
+  ('payg_starter_price_ngn', '1000', 'Price in NGN for PAYG Starter credit pack'),
+  ('payg_starter_credits', '50', 'Receipt credits included in PAYG Starter pack'),
+  ('payg_starter_mode_b', '0', 'Mode B direct-send credits included in PAYG Starter pack'),
+  ('payg_growth_price_ngn', '2000', 'Price in NGN for PAYG Growth credit pack'),
+  ('payg_growth_credits', '120', 'Receipt credits included in PAYG Growth pack'),
+  ('payg_growth_mode_b', '20', 'Mode B direct-send credits included in PAYG Growth pack'),
+  ('payg_mode_b_addon_price_ngn', '1500', 'Price in NGN for Mode B add-on credit pack'),
+  ('payg_mode_b_addon_credits', '100', 'Mode B direct-send credits included in Mode B add-on pack')
+ON CONFLICT (key) DO NOTHING;

@@ -1,10 +1,25 @@
 import crypto from 'node:crypto';
+import type { WhatsAppChannelCredentials } from '../channels/whatsappChannels.js';
 import { config } from '../config.js';
 import type { Business, Receipt } from '../types.js';
 import { formatMoney } from '../utils/currency.js';
 
 export function isWhatsAppConfigured(): boolean {
   return Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId);
+}
+
+function resolveCreds(channel?: WhatsAppChannelCredentials | null): WhatsAppChannelCredentials | null {
+  if (channel?.phoneNumberId && channel?.accessToken) {
+    return channel;
+  }
+  if (config.whatsapp.phoneNumberId && config.whatsapp.accessToken) {
+    return {
+      phoneNumberId: config.whatsapp.phoneNumberId,
+      accessToken: config.whatsapp.accessToken,
+      label: 'Env Fallback',
+    };
+  }
+  return null;
 }
 
 export function verifyWhatsAppSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean {
@@ -23,20 +38,25 @@ export function verifyWhatsAppSignature(rawBody: Buffer, signatureHeader: string
   }
 }
 
-function graphBaseUrl(): string {
-  return `https://graph.facebook.com/${config.whatsapp.apiVersion}/${config.whatsapp.phoneNumberId}`;
+function graphBaseUrl(phoneNumberId: string): string {
+  return `https://graph.facebook.com/${config.whatsapp.apiVersion}/${phoneNumberId}`;
 }
 
-export async function sendWhatsAppText(to: string, body: string): Promise<boolean> {
-  if (!isWhatsAppConfigured()) {
+export async function sendWhatsAppText(
+  to: string,
+  body: string,
+  channel?: WhatsAppChannelCredentials | null
+): Promise<boolean> {
+  const creds = resolveCreds(channel);
+  if (!creds) {
     console.log(`[WhatsApp dry-run text -> ${to}] ${body.slice(0, 120)}...`);
     return false;
   }
 
-  const resp = await fetch(`${graphBaseUrl()}/messages`, {
+  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${config.whatsapp.accessToken}`,
+      Authorization: `Bearer ${creds.accessToken}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -57,19 +77,21 @@ export async function sendWhatsAppText(to: string, body: string): Promise<boolea
 export async function uploadWhatsAppMedia(
   buffer: Buffer,
   mimeType = 'image/png',
-  filename = 'receipt.png'
+  filename = 'receipt.png',
+  channel?: WhatsAppChannelCredentials | null
 ): Promise<string | null> {
-  if (!isWhatsAppConfigured()) return null;
+  const creds = resolveCreds(channel);
+  if (!creds) return null;
 
   const form = new FormData();
   form.append('messaging_product', 'whatsapp');
   form.append('type', mimeType);
   form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType }), filename);
 
-  const resp = await fetch(`${graphBaseUrl()}/media`, {
+  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/media`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${config.whatsapp.accessToken}`,
+      Authorization: `Bearer ${creds.accessToken}`,
     },
     body: form,
   });
@@ -87,20 +109,22 @@ export async function sendWhatsAppImage(
   to: string,
   buffer: Buffer,
   caption: string,
-  filename = 'receipt.png'
+  filename = 'receipt.png',
+  channel?: WhatsAppChannelCredentials | null
 ): Promise<boolean> {
-  if (!isWhatsAppConfigured()) {
+  const creds = resolveCreds(channel);
+  if (!creds) {
     console.log(`[WhatsApp dry-run image -> ${to}] (${buffer.length} bytes) ${caption}`);
     return false;
   }
 
-  const mediaId = await uploadWhatsAppMedia(buffer, 'image/png', filename);
+  const mediaId = await uploadWhatsAppMedia(buffer, 'image/png', filename, creds);
   if (!mediaId) return false;
 
-  const resp = await fetch(`${graphBaseUrl()}/messages`, {
+  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${config.whatsapp.accessToken}`,
+      Authorization: `Bearer ${creds.accessToken}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -122,19 +146,21 @@ export async function sendWhatsAppImage(
 }
 
 /**
- * Mode B (optional Pro add-on): Send receipt directly to the customer's WhatsApp
+ * Mode B (optional Pro/PAYG add-on): Send receipt directly to the customer's WhatsApp
  * using an approved Meta Utility template so the platform complies with Meta's 24-hr rule.
  */
 export async function sendModeBTemplateReceipt(
   toCustomerPhone: string,
   business: Business,
   receipt: Receipt,
-  pngBuffer: Buffer
+  pngBuffer: Buffer,
+  channel?: WhatsAppChannelCredentials | null
 ): Promise<{ status: 'sent' | 'queued_no_meta_creds' | 'skipped'; detail: string }> {
   if (!business.modeBEnabled) {
     return { status: 'skipped', detail: 'Mode B not enabled for this business.' };
   }
-  if (!isWhatsAppConfigured() || !config.whatsapp.receiptTemplateName) {
+  const creds = resolveCreds(channel);
+  if (!creds || !config.whatsapp.receiptTemplateName) {
     return {
       status: 'queued_no_meta_creds',
       detail: `Mode B ready: would send Utility template to +${toCustomerPhone} once WHATSAPP_RECEIPT_TEMPLATE_NAME is configured.`,
@@ -144,17 +170,18 @@ export async function sendModeBTemplateReceipt(
   const mediaId = await uploadWhatsAppMedia(
     pngBuffer,
     'image/png',
-    `${receipt.receiptNumber}.png`
+    `${receipt.receiptNumber}.png`,
+    creds
   );
   if (!mediaId) {
     return { status: 'skipped', detail: 'Failed to upload receipt image to Meta media API.' };
   }
 
   const totalFormatted = formatMoney(receipt.total, receipt.currencySymbol, receipt.currencyCode);
-  const resp = await fetch(`${graphBaseUrl()}/messages`, {
+  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${config.whatsapp.accessToken}`,
+      Authorization: `Bearer ${creds.accessToken}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
@@ -192,13 +219,17 @@ export async function sendModeBTemplateReceipt(
   return { status: 'sent', detail: `Sent directly to customer +${toCustomerPhone} via Utility template.` };
 }
 
-export async function downloadWhatsAppMedia(mediaId: string): Promise<{ buffer: Buffer; mimeType: string } | null> {
-  if (!isWhatsAppConfigured()) return null;
+export async function downloadWhatsAppMedia(
+  mediaId: string,
+  channel?: WhatsAppChannelCredentials | null
+): Promise<{ buffer: Buffer; mimeType: string } | null> {
+  const creds = resolveCreds(channel);
+  if (!creds) return null;
 
   const metaResp = await fetch(
     `https://graph.facebook.com/${config.whatsapp.apiVersion}/${mediaId}`,
     {
-      headers: { Authorization: `Bearer ${config.whatsapp.accessToken}` },
+      headers: { Authorization: `Bearer ${creds.accessToken}` },
     }
   );
   if (!metaResp.ok) return null;
@@ -206,7 +237,7 @@ export async function downloadWhatsAppMedia(mediaId: string): Promise<{ buffer: 
   if (!meta.url) return null;
 
   const fileResp = await fetch(meta.url, {
-    headers: { Authorization: `Bearer ${config.whatsapp.accessToken}` },
+    headers: { Authorization: `Bearer ${creds.accessToken}` },
   });
   if (!fileResp.ok) return null;
 

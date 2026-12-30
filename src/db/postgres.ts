@@ -4,22 +4,28 @@ import path from 'node:path';
 import pg from 'pg';
 import { config } from '../config.js';
 import type {
+  AppSetting,
   Business,
   ChatMessageLog,
   OnboardingStep,
+  PaymentMetadata,
   PaymentRecord,
   PendingAction,
   PlanTier,
+  PurchaseType,
   Receipt,
   ReceiptItem,
   StaffMember,
+  WhatsAppChannel,
 } from '../types.js';
 import type {
   CreateBusinessInput,
   CreateReceiptInput,
+  CreateWhatsAppChannelInput,
   DatabaseRepository,
   SalesSummary,
   UpdateBusinessInput,
+  UpdateWhatsAppChannelInput,
 } from './repository.js';
 
 const { Pool } = pg;
@@ -89,6 +95,9 @@ export class PostgresRepository implements DatabaseRepository {
       showWatermarkOverride:
         row.show_watermark_override == null ? null : Boolean(row.show_watermark_override),
       modeBEnabled: Boolean(row.mode_b_enabled),
+      receiptCreditsBalance: Number(row.receipt_credits_balance ?? 0),
+      modeBCreditsBalance: Number(row.mode_b_credits_balance ?? 0),
+      modeBUsedThisMonth: Number(row.mode_b_used_this_month ?? 0),
       onboardingStep: String(row.onboarding_step) as OnboardingStep,
       pendingAction,
       createdAt: asIso(row.created_at),
@@ -138,6 +147,30 @@ export class PostgresRepository implements DatabaseRepository {
   }
 
   private mapPayment(row: Record<string, unknown>): PaymentRecord {
+    const purchaseType = String(row.purchase_type || 'pro_subscription') as PurchaseType;
+    const credits = Number(row.receipt_credits ?? 0);
+    const modeBCredits = Number(row.mode_b_credits ?? 0);
+    const rawMeta = row.metadata_json;
+    const parsedMeta: Partial<PaymentMetadata> =
+      rawMeta && typeof rawMeta === 'object'
+        ? (rawMeta as Partial<PaymentMetadata>)
+        : (() => {
+            try {
+              return JSON.parse(String(rawMeta || '{}')) as Partial<PaymentMetadata>;
+            } catch {
+              return {};
+            }
+          })();
+
+    const metadata: PaymentMetadata = {
+      businessId: parsedMeta.businessId ?? String(row.business_id),
+      ownerPhone: parsedMeta.ownerPhone,
+      purchaseType: (parsedMeta.purchaseType as PurchaseType) ?? purchaseType,
+      credits: parsedMeta.credits ?? credits,
+      modeBCredits: parsedMeta.modeBCredits ?? modeBCredits,
+      planTarget: parsedMeta.planTarget,
+    };
+
     return {
       id: String(row.id),
       businessId: String(row.business_id),
@@ -147,8 +180,34 @@ export class PostgresRepository implements DatabaseRepository {
       status: String(row.status) as 'pending' | 'success' | 'failed',
       checkoutUrl: String(row.checkout_url),
       planTarget: String(row.plan_target) as PlanTier,
+      purchaseType,
+      credits,
+      modeBCredits,
+      metadata,
       createdAt: asIso(row.created_at),
       paidAt: row.paid_at ? asIso(row.paid_at) : null,
+    };
+  }
+
+  private mapChannel(row: Record<string, unknown>): WhatsAppChannel {
+    return {
+      id: String(row.id),
+      label: String(row.label),
+      phoneNumberId: String(row.phone_number_id),
+      displayPhoneNumber: String(row.display_phone_number ?? ''),
+      accessToken: String(row.access_token ?? ''),
+      isActive: Boolean(row.is_active),
+      isDefault: Boolean(row.is_default),
+      createdAt: asIso(row.created_at),
+    };
+  }
+
+  private mapSetting(row: Record<string, unknown>): AppSetting {
+    return {
+      key: String(row.key),
+      value: String(row.value),
+      description: String(row.description ?? ''),
+      updatedAt: asIso(row.updated_at),
     };
   }
 
@@ -231,6 +290,15 @@ export class PostgresRepository implements DatabaseRepository {
     if (patch.customMonthlyLimit !== undefined) push('custom_monthly_limit', patch.customMonthlyLimit);
     if (patch.showWatermarkOverride !== undefined) push('show_watermark_override', patch.showWatermarkOverride);
     if (patch.modeBEnabled !== undefined) push('mode_b_enabled', patch.modeBEnabled);
+    if (patch.receiptCreditsBalance !== undefined) {
+      push('receipt_credits_balance', Math.max(0, Math.floor(patch.receiptCreditsBalance)));
+    }
+    if (patch.modeBCreditsBalance !== undefined) {
+      push('mode_b_credits_balance', Math.max(0, Math.floor(patch.modeBCreditsBalance)));
+    }
+    if (patch.modeBUsedThisMonth !== undefined) {
+      push('mode_b_used_this_month', Math.max(0, Math.floor(patch.modeBUsedThisMonth)));
+    }
     if (patch.onboardingStep !== undefined) push('onboarding_step', patch.onboardingStep);
     if (patch.pendingAction !== undefined) push('pending_action_json', JSON.stringify(patch.pendingAction));
     push('updated_at', new Date().toISOString());
@@ -242,6 +310,61 @@ export class PostgresRepository implements DatabaseRepository {
     );
     if (!res.rows[0]) throw new Error(`Business not found: ${id}`);
     return this.mapBusiness(res.rows[0]);
+  }
+
+  async migrateOwnerPhone(businessId: string, newOwnerPhone: string): Promise<Business> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existingRes = await client.query('SELECT * FROM businesses WHERE id = $1 FOR UPDATE', [
+        businessId,
+      ]);
+      if (!existingRes.rows[0]) {
+        throw new Error(`Business not found: ${businessId}`);
+      }
+      const existing = this.mapBusiness(existingRes.rows[0]);
+      if (existing.ownerPhone === newOwnerPhone) {
+        await client.query('COMMIT');
+        return existing;
+      }
+
+      const ownerConflict = await client.query(
+        'SELECT id, name FROM businesses WHERE owner_phone = $1 AND id <> $2',
+        [newOwnerPhone, businessId]
+      );
+      if (ownerConflict.rows[0]) {
+        throw new Error(
+          `Phone number ${newOwnerPhone} already owns another business (${ownerConflict.rows[0].name || ownerConflict.rows[0].id}).`
+        );
+      }
+
+      const staffConflict = await client.query(
+        'SELECT id, business_id FROM staff_members WHERE phone = $1 AND active = TRUE',
+        [newOwnerPhone]
+      );
+      if (staffConflict.rows[0]) {
+        if (String(staffConflict.rows[0].business_id) !== businessId) {
+          throw new Error(
+            `Phone number ${newOwnerPhone} is already an active staff member of another business.`
+          );
+        }
+        await client.query('UPDATE staff_members SET active = FALSE WHERE id = $1', [
+          String(staffConflict.rows[0].id),
+        ]);
+      }
+
+      const updated = await client.query(
+        'UPDATE businesses SET owner_phone = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+        [newOwnerPhone, businessId]
+      );
+      await client.query('COMMIT');
+      return this.mapBusiness(updated.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async listStaff(businessId: string): Promise<StaffMember[]> {
@@ -449,8 +572,9 @@ export class PostgresRepository implements DatabaseRepository {
     const id = generateId('pay');
     const res = await this.pool.query(
       `INSERT INTO payments (
-        id, business_id, reference, provider, amount_ngn, status, checkout_url, plan_target
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+        id, business_id, reference, provider, amount_ngn, status, checkout_url, plan_target,
+        purchase_type, receipt_credits, mode_b_credits, metadata_json
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
       [
         id,
         input.businessId,
@@ -460,6 +584,10 @@ export class PostgresRepository implements DatabaseRepository {
         input.status,
         input.checkoutUrl,
         input.planTarget,
+        input.purchaseType,
+        input.credits,
+        input.modeBCredits,
+        JSON.stringify(input.metadata ?? {}),
       ]
     );
     return this.mapPayment(res.rows[0]);
@@ -472,18 +600,70 @@ export class PostgresRepository implements DatabaseRepository {
 
   async markPaymentSuccess(
     reference: string
-  ): Promise<{ payment: PaymentRecord; business: Business } | null> {
-    const payment = await this.getPaymentByReference(reference);
-    if (!payment) return null;
-    if (payment.status !== 'success') {
-      await this.pool.query(
-        "UPDATE payments SET status = 'success', paid_at = NOW() WHERE reference = $1",
+  ): Promise<{ payment: PaymentRecord; business: Business; applied: boolean } | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const payRes = await client.query('SELECT * FROM payments WHERE reference = $1 FOR UPDATE', [
+        reference,
+      ]);
+      if (!payRes.rows[0]) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+
+      const payment = this.mapPayment(payRes.rows[0]);
+      if (payment.status === 'success') {
+        const bizRes = await client.query('SELECT * FROM businesses WHERE id = $1', [
+          payment.businessId,
+        ]);
+        await client.query('COMMIT');
+        if (!bizRes.rows[0]) return null;
+        return { payment, business: this.mapBusiness(bizRes.rows[0]), applied: false };
+      }
+
+      const updatedPayRes = await client.query(
+        "UPDATE payments SET status = 'success', paid_at = NOW() WHERE reference = $1 RETURNING *",
         [reference]
       );
+
+      const bizRes = await client.query('SELECT * FROM businesses WHERE id = $1 FOR UPDATE', [
+        payment.businessId,
+      ]);
+      if (!bizRes.rows[0]) {
+        await client.query('ROLLBACK');
+        return null;
+      }
+      const biz = this.mapBusiness(bizRes.rows[0]);
+
+      const nextPlan =
+        payment.purchaseType === 'pro_subscription' ? payment.planTarget || 'pro' : biz.plan;
+      const nextReceiptCredits = biz.receiptCreditsBalance + Math.max(0, payment.credits);
+      const nextModeBCredits = biz.modeBCreditsBalance + Math.max(0, payment.modeBCredits);
+
+      const updatedBizRes = await client.query(
+        `UPDATE businesses
+         SET plan = $1,
+             receipt_credits_balance = $2,
+             mode_b_credits_balance = $3,
+             updated_at = NOW()
+         WHERE id = $4
+         RETURNING *`,
+        [nextPlan, nextReceiptCredits, nextModeBCredits, biz.id]
+      );
+
+      await client.query('COMMIT');
+      return {
+        payment: this.mapPayment(updatedPayRes.rows[0]),
+        business: this.mapBusiness(updatedBizRes.rows[0]),
+        applied: true,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
     }
-    const business = await this.updateBusiness(payment.businessId, { plan: payment.planTarget });
-    const updatedPayment = (await this.getPaymentByReference(reference))!;
-    return { payment: updatedPayment, business };
   }
 
   async listPaymentsByBusiness(businessId: string): Promise<PaymentRecord[]> {
@@ -492,6 +672,165 @@ export class PostgresRepository implements DatabaseRepository {
       [businessId]
     );
     return res.rows.map((r) => this.mapPayment(r));
+  }
+
+  // Multi-number WhatsApp channels
+  async listWhatsAppChannels(): Promise<WhatsAppChannel[]> {
+    const res = await this.pool.query(
+      'SELECT * FROM whatsapp_channels ORDER BY is_default DESC, is_active DESC, created_at ASC'
+    );
+    return res.rows.map((r) => this.mapChannel(r));
+  }
+
+  async getWhatsAppChannelById(id: string): Promise<WhatsAppChannel | null> {
+    const res = await this.pool.query('SELECT * FROM whatsapp_channels WHERE id = $1', [id]);
+    return res.rows[0] ? this.mapChannel(res.rows[0]) : null;
+  }
+
+  async getWhatsAppChannelByPhoneNumberId(phoneNumberId: string): Promise<WhatsAppChannel | null> {
+    const res = await this.pool.query(
+      'SELECT * FROM whatsapp_channels WHERE phone_number_id = $1',
+      [phoneNumberId]
+    );
+    return res.rows[0] ? this.mapChannel(res.rows[0]) : null;
+  }
+
+  async getDefaultWhatsAppChannel(): Promise<WhatsAppChannel | null> {
+    const defaultRes = await this.pool.query(
+      'SELECT * FROM whatsapp_channels WHERE is_default = TRUE AND is_active = TRUE ORDER BY created_at ASC LIMIT 1'
+    );
+    if (defaultRes.rows[0]) return this.mapChannel(defaultRes.rows[0]);
+
+    const anyActive = await this.pool.query(
+      'SELECT * FROM whatsapp_channels WHERE is_active = TRUE ORDER BY created_at ASC LIMIT 1'
+    );
+    return anyActive.rows[0] ? this.mapChannel(anyActive.rows[0]) : null;
+  }
+
+  async createWhatsAppChannel(input: CreateWhatsAppChannelInput): Promise<WhatsAppChannel> {
+    const id = generateId('wac');
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (input.isDefault) {
+        await client.query('UPDATE whatsapp_channels SET is_default = FALSE');
+      }
+      const res = await client.query(
+        `INSERT INTO whatsapp_channels (
+          id, label, phone_number_id, display_phone_number, access_token, is_active, is_default
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+        [
+          id,
+          input.label,
+          input.phoneNumberId,
+          input.displayPhoneNumber ?? '',
+          input.accessToken,
+          input.isActive !== false,
+          Boolean(input.isDefault),
+        ]
+      );
+      await client.query('COMMIT');
+      return this.mapChannel(res.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async updateWhatsAppChannel(
+    id: string,
+    patch: UpdateWhatsAppChannelInput
+  ): Promise<WhatsAppChannel> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      if (patch.isDefault === true) {
+        await client.query('UPDATE whatsapp_channels SET is_default = FALSE');
+      }
+
+      const sets: string[] = [];
+      const values: unknown[] = [];
+      const push = (col: string, val: unknown) => {
+        values.push(val);
+        sets.push(`${col} = $${values.length}`);
+      };
+      if (patch.label !== undefined) push('label', patch.label);
+      if (patch.displayPhoneNumber !== undefined) push('display_phone_number', patch.displayPhoneNumber);
+      if (patch.accessToken !== undefined) push('access_token', patch.accessToken);
+      if (patch.isActive !== undefined) push('is_active', patch.isActive);
+      if (patch.isDefault !== undefined) push('is_default', patch.isDefault);
+
+      if (sets.length === 0) {
+        const res = await client.query('SELECT * FROM whatsapp_channels WHERE id = $1', [id]);
+        await client.query('COMMIT');
+        if (!res.rows[0]) throw new Error(`WhatsApp channel not found: ${id}`);
+        return this.mapChannel(res.rows[0]);
+      }
+
+      values.push(id);
+      const res = await client.query(
+        `UPDATE whatsapp_channels SET ${sets.join(', ')} WHERE id = $${values.length} RETURNING *`,
+        values
+      );
+      await client.query('COMMIT');
+      if (!res.rows[0]) throw new Error(`WhatsApp channel not found: ${id}`);
+      return this.mapChannel(res.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async setDefaultWhatsAppChannel(id: string): Promise<WhatsAppChannel> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const existing = await client.query('SELECT id FROM whatsapp_channels WHERE id = $1', [id]);
+      if (!existing.rows[0]) {
+        throw new Error(`WhatsApp channel not found: ${id}`);
+      }
+      await client.query('UPDATE whatsapp_channels SET is_default = FALSE');
+      const res = await client.query(
+        'UPDATE whatsapp_channels SET is_default = TRUE, is_active = TRUE WHERE id = $1 RETURNING *',
+        [id]
+      );
+      await client.query('COMMIT');
+      return this.mapChannel(res.rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  // Dynamic runtime app settings
+  async listAppSettings(): Promise<AppSetting[]> {
+    const res = await this.pool.query('SELECT * FROM app_settings ORDER BY key ASC');
+    return res.rows.map((r) => this.mapSetting(r));
+  }
+
+  async getAppSetting(key: string): Promise<AppSetting | null> {
+    const res = await this.pool.query('SELECT * FROM app_settings WHERE key = $1', [key]);
+    return res.rows[0] ? this.mapSetting(res.rows[0]) : null;
+  }
+
+  async upsertAppSetting(key: string, value: string, description = ''): Promise<AppSetting> {
+    const res = await this.pool.query(
+      `INSERT INTO app_settings (key, value, description, updated_at)
+       VALUES ($1, $2, $3, NOW())
+       ON CONFLICT (key) DO UPDATE SET
+         value = EXCLUDED.value,
+         description = CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description ELSE app_settings.description END,
+         updated_at = NOW()
+       RETURNING *`,
+      [key, value, description]
+    );
+    return this.mapSetting(res.rows[0]);
   }
 
   async logChatMessage(input: Omit<ChatMessageLog, 'id' | 'createdAt'>): Promise<ChatMessageLog> {

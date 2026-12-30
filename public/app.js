@@ -374,10 +374,117 @@ async function loadCurrencies() {
       .join('');
 }
 
+const SETTING_LABELS = {
+  pro_monthly_price_ngn: 'Pro Monthly Price (₦)',
+  pro_mode_b_monthly_cap: 'Pro Mode B Cap / mo',
+  payg_starter_price_ngn: 'Starter Pack Price (₦)',
+  payg_starter_credits: 'Starter Receipt Credits',
+  payg_starter_mode_b: 'Starter Mode B Credits',
+  payg_growth_price_ngn: 'Growth Pack Price (₦)',
+  payg_growth_credits: 'Growth Receipt Credits',
+  payg_growth_mode_b: 'Growth Mode B Credits',
+  payg_mode_b_addon_price_ngn: 'Mode B Add-on Price (₦)',
+  payg_mode_b_addon_credits: 'Mode B Add-on Credits',
+};
+
+function renderChannels(channels = []) {
+  const tbody = $('admin-channels-body');
+  if (!channels.length) {
+    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#64748b;padding:20px">No WhatsApp channels configured yet. Click <strong>+ Add Number</strong> or set <code>WHATSAPP_PHONE_NUMBER_ID</code> in <code>.env</code>.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = channels
+    .map((ch) => {
+      const statusBadges = [
+        ch.isActive
+          ? '<span class="badge pro">Active</span>'
+          : '<span class="badge inactive">Inactive</span>',
+        ch.isDefault ? '<span class="badge staff">Default</span>' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return `
+        <tr>
+          <td><strong>${esc(ch.label)}</strong></td>
+          <td><code>${esc(ch.phoneNumberId)}</code></td>
+          <td>${esc(ch.displayPhoneNumber || '—')}</td>
+          <td><code>${esc(ch.tokenPreview || 'missing')}</code></td>
+          <td>${statusBadges}</td>
+          <td>
+            <div class="btn-group">
+              ${
+                !ch.isDefault
+                  ? `<button class="btn-outline" data-ch-default="${esc(ch.id)}">Set Default</button>`
+                  : ''
+              }
+              <button class="btn-outline ${ch.isActive ? 'btn-outline-danger' : ''}" data-ch-toggle="${esc(ch.id)}" data-active="${ch.isActive ? '1' : '0'}">
+                ${ch.isActive ? 'Deactivate' : 'Activate'}
+              </button>
+            </div>
+          </td>
+        </tr>`;
+    })
+    .join('');
+
+  tbody.querySelectorAll('[data-ch-default]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await api(`/api/admin/channels/${encodeURIComponent(btn.dataset.chDefault)}/default`, {
+          method: 'POST',
+        });
+        toast('Default WhatsApp number switched!');
+        await Promise.all([loadAdminOverview(), loadHealth()]);
+      } catch (err) {
+        toast(`Failed: ${err.message}`);
+      }
+    });
+  });
+
+  tbody.querySelectorAll('[data-ch-toggle]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const isCurrentlyActive = btn.dataset.active === '1';
+      try {
+        await api(`/api/admin/channels/${encodeURIComponent(btn.dataset.chToggle)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive: !isCurrentlyActive }),
+        });
+        toast(!isCurrentlyActive ? 'WhatsApp channel activated.' : 'WhatsApp channel deactivated.');
+        await Promise.all([loadAdminOverview(), loadHealth()]);
+      } catch (err) {
+        toast(`Failed: ${err.message}`);
+      }
+    });
+  });
+}
+
+function renderSettingsForm(settings = []) {
+  const form = $('settings-form');
+  const orderedKeys = Object.keys(SETTING_LABELS);
+  const byKey = new Map(settings.map((s) => [s.key, s]));
+  const keys = [
+    ...orderedKeys.filter((k) => byKey.has(k)),
+    ...settings.map((s) => s.key).filter((k) => !orderedKeys.includes(k)),
+  ];
+
+  form.innerHTML = keys
+    .map((key) => {
+      const s = byKey.get(key);
+      const label = SETTING_LABELS[key] || key;
+      return `
+        <div class="form-row">
+          <label for="setting-${esc(key)}">${esc(label)}</label>
+          <input id="setting-${esc(key)}" data-setting-key="${esc(key)}" type="number" min="0" step="1" value="${esc(s?.value ?? '')}" required />
+          <span class="setting-desc">${esc(s?.description ?? '')}</span>
+        </div>`;
+    })
+    .join('');
+}
+
 async function loadAdminOverview() {
   const data = await api('/api/admin/overview');
   state.adminData = data;
-  const { stats, businesses, receipts } = data;
+  const { stats, businesses, receipts, channels, settings } = data;
 
   $('admin-stats').innerHTML = `
     <div class="stat-card">
@@ -391,19 +498,22 @@ async function loadAdminOverview() {
       <div class="stat-sub">${stats.totalReceipts} total all-time</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Paid Upgrades</div>
+      <div class="stat-label">Paid Orders</div>
       <div class="stat-value">${stats.paidPayments}</div>
       <div class="stat-sub">Pro @ ₦${Number(data.platform.proMonthlyPriceNgn).toLocaleString()}/mo</div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Billing Revenue</div>
       <div class="stat-value">₦${Number(stats.totalRevenueNgn).toLocaleString()}</div>
-      <div class="stat-sub">Default: ${esc(data.platform.defaultCurrencyCode)} (${esc(data.platform.defaultCurrencySymbol)})</div>
+      <div class="stat-sub">${(channels || []).filter((c) => c.isActive).length} active WA line(s)</div>
     </div>`;
+
+  renderChannels(channels || []);
+  renderSettingsForm(settings || []);
 
   const tbody = $('admin-businesses-body');
   if (!businesses.length) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:#64748b;padding:24px">No businesses yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#64748b;padding:24px">No businesses yet.</td></tr>`;
   } else {
     tbody.innerHTML = businesses
       .map((b) => {
@@ -411,6 +521,7 @@ async function loadAdminOverview() {
           b.quota.monthlyLimit === null
             ? `${b.quota.monthlyUsed} / ∞`
             : `${b.quota.monthlyUsed} / ${b.quota.monthlyLimit}`;
+        const creditsLabel = `${b.receiptCreditsBalance ?? 0} rcp · ${b.modeBCreditsBalance ?? 0} B`;
         return `
           <tr>
             <td>
@@ -426,10 +537,14 @@ async function loadAdminOverview() {
             <td><strong>${esc(b.currencySymbol.trim())}</strong> ${esc(b.currencyCode)}</td>
             <td><span class="badge ${esc(b.plan)}">${esc(b.plan)}</span></td>
             <td>${esc(usage)}</td>
+            <td>${esc(creditsLabel)}</td>
             <td>${b.quota.showWatermark ? 'ON' : 'OFF'}</td>
             <td>${b.modeBEnabled ? '<span class="badge mode-b">Mode B</span>' : 'Mode A'}</td>
             <td>
-              <button class="btn-outline" data-edit="${esc(b.id)}">Customize</button>
+              <div class="btn-group">
+                <button class="btn-outline" data-edit="${esc(b.id)}">Customize</button>
+                <button class="btn-outline" data-migrate="${esc(b.id)}">Migrate #</button>
+              </div>
             </td>
           </tr>`;
       })
@@ -439,6 +554,13 @@ async function loadAdminOverview() {
       btn.addEventListener('click', () => {
         const biz = businesses.find((x) => x.id === btn.dataset.edit);
         if (biz) openEditModal(biz);
+      });
+    });
+
+    tbody.querySelectorAll('[data-migrate]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const biz = businesses.find((x) => x.id === btn.dataset.migrate);
+        if (biz) openMigrateModal(biz);
       });
     });
   }
@@ -479,6 +601,9 @@ function openEditModal(biz) {
   $('edit-currency-symbol').value = biz.currencySymbol || '₦';
   $('edit-plan').value = biz.plan || 'free';
   $('edit-monthly-limit').value = biz.customMonthlyLimit ?? '';
+  $('edit-receipt-credits').value = biz.receiptCreditsBalance ?? 0;
+  $('edit-modeb-credits').value = biz.modeBCreditsBalance ?? 0;
+  $('edit-modeb-used').value = biz.modeBUsedThisMonth ?? 0;
   $('edit-watermark').value =
     biz.showWatermarkOverride === null
       ? 'auto'
@@ -496,6 +621,15 @@ function openEditModal(biz) {
     : '';
 
   $('edit-modal').classList.remove('hidden');
+}
+
+function openMigrateModal(biz) {
+  $('migrate-biz-id').value = biz.id;
+  $('migrate-biz-name').textContent = biz.name || 'Unnamed Business';
+  $('migrate-old-phone').textContent = `+${biz.ownerPhone}`;
+  $('migrate-new-phone').value = '';
+  $('migrate-modal').classList.remove('hidden');
+  setTimeout(() => $('migrate-new-phone').focus(), 20);
 }
 
 // Wire Events
@@ -589,6 +723,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       currencySymbol: $('edit-currency-symbol').value,
       plan: $('edit-plan').value,
       customMonthlyLimit: limitRaw ? Number.parseInt(limitRaw, 10) : null,
+      receiptCreditsBalance: Number.parseInt($('edit-receipt-credits').value || '0', 10) || 0,
+      modeBCreditsBalance: Number.parseInt($('edit-modeb-credits').value || '0', 10) || 0,
+      modeBUsedThisMonth: Number.parseInt($('edit-modeb-used').value || '0', 10) || 0,
       showWatermarkOverride: wm === 'auto' ? null : wm === 'on',
       accentColor: $('edit-accent-hex').value.trim().toUpperCase(),
       modeBEnabled: $('edit-mode-b').checked,
@@ -605,6 +742,80 @@ document.addEventListener('DOMContentLoaded', async () => {
       await Promise.all([loadAdminOverview(), loadAccounts()]);
     } catch (err) {
       toast(`Failed to save: ${err.message}`);
+    }
+  });
+
+  // Add WhatsApp Channel Form
+  const channelForm = $('add-channel-form');
+  $('toggle-add-channel-btn').addEventListener('click', () => {
+    channelForm.classList.toggle('hidden');
+  });
+  $('cancel-add-channel-btn').addEventListener('click', () => {
+    channelForm.classList.add('hidden');
+    channelForm.reset();
+  });
+  channelForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/admin/channels', {
+        method: 'POST',
+        body: JSON.stringify({
+          label: $('ch-label').value.trim(),
+          phoneNumberId: $('ch-phone-id').value.trim(),
+          displayPhoneNumber: $('ch-display').value.trim(),
+          accessToken: $('ch-token').value.trim(),
+          isDefault: $('ch-default').checked,
+        }),
+      });
+      channelForm.reset();
+      channelForm.classList.add('hidden');
+      toast('WhatsApp number added!');
+      await Promise.all([loadAdminOverview(), loadHealth()]);
+    } catch (err) {
+      toast(`Failed to add number: ${err.message}`);
+    }
+  });
+
+  // Save Dynamic Pricing & Settings
+  $('save-settings-btn').addEventListener('click', async () => {
+    const inputs = $('settings-form').querySelectorAll('[data-setting-key]');
+    const settings = {};
+    inputs.forEach((inp) => {
+      settings[inp.dataset.settingKey] = Number.parseInt(inp.value, 10);
+    });
+    try {
+      await api('/api/admin/settings', {
+        method: 'PUT',
+        body: JSON.stringify({ settings }),
+      });
+      toast('Pricing & credit packs saved (cache refreshed)!');
+      await loadAdminOverview();
+    } catch (err) {
+      toast(`Failed to save pricing: ${err.message}`);
+    }
+  });
+
+  // Owner Number Migration Modal
+  const closeMigrate = () => $('migrate-modal').classList.add('hidden');
+  $('migrate-modal-close').addEventListener('click', closeMigrate);
+  $('migrate-cancel-btn').addEventListener('click', closeMigrate);
+  $('migrate-modal').addEventListener('click', (e) => {
+    if (e.target === $('migrate-modal')) closeMigrate();
+  });
+  $('migrate-owner-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = $('migrate-biz-id').value;
+    const newOwnerPhone = $('migrate-new-phone').value.trim();
+    try {
+      await api(`/api/admin/businesses/${encodeURIComponent(id)}/migrate-owner`, {
+        method: 'POST',
+        body: JSON.stringify({ newOwnerPhone }),
+      });
+      closeMigrate();
+      toast('Owner WhatsApp number migrated!');
+      await Promise.all([loadAdminOverview(), loadAccounts()]);
+    } catch (err) {
+      toast(`Migration failed: ${err.message}`);
     }
   });
 

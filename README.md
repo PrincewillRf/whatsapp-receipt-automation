@@ -12,7 +12,42 @@ A single centralized backend that lets **WhatsApp-first businesses** generate cr
 | **Database** | **SQLite (`node:sqlite`) locally → PostgreSQL (`pg`) via `DATABASE_URL`** | Runs instantly with zero setup; switch to **Supabase / Neon free-tier Postgres** by setting 1 env var |
 | **Parser** | **Deterministic NL Parser + optional OpenAI fallback** | Parses *"Paid! Ada Obi bought 2x Sneakers at 25,000 each and 1x Socks at 3,000. Transfer confirmed."* at **\$0 cost**; optional `OPENAI_API_KEY` handles ultra-messy messages |
 | **Delivery** | **Mode A default (Mode B ready)** | Replies inside Meta's free 24-hr reply window; Mode B direct-to-customer Utility template toggleable per Pro business |
-| **Monetization** | **Free (15/mo + watermark) → Pro (unlimited, clean, staff, Paystack)** | Includes `"Powered by SlipBot"` footer on Free receipts and auto-upgrades via Paystack webhook |
+| **Monetization** | **Free (15/mo + watermark) + Pro (₦3,500/mo) + PAYG Credit Packs** | Dual billing via Paystack webhook with admin-adjustable pricing in `app_settings` |
+
+## Architecture & Developer Guide
+
+SlipBot keeps business rules inside small, single-responsibility modules with full JSDoc comments so future developers can change pricing, routing, or receipt styling without hunting through route handlers.
+
+### Where Each Business Rule Lives
+
+| Responsibility | File | What to edit here |
+| --- | --- | --- |
+| **Dynamic pricing & caps** | `src/config/settings.ts` | Default `app_settings` values, TTL cache (30s), validation, and instant cache invalidation on admin edits |
+| **Multi-number WhatsApp routing** | `src/channels/whatsappChannels.ts` | `whatsapp_channels` lookup by Meta `phone_number_id`, default outbound fallback, `.env` startup seeding, and token masking |
+| **Dual billing & credit wallet** | `src/billing/wallet.ts` | Free 15/mo quota, watermark rule, PAYG credit deduction beyond 15, and Mode B consumption order (`Pro cap -> Mode B credits -> Mode A fallback`) |
+| **Checkout & Paystack metadata** | `src/services/billing.ts` | Builds Paystack/sandbox checkouts for `pro_subscription`, `payg_starter`, `payg_growth`, and `payg_mode_b_addon` |
+| **WhatsApp commands & onboarding** | `src/services/botEngine.ts` | Onboarding flow, command routing (`HELP`, `PLAN`, `UPGRADE`, `BUY *`, `TODAY`, `FIND`, `STAFF`, `UPDATE *`), and sale parsing |
+| **Natural-language sale parser** | `src/services/parser.ts` | Deterministic Nigerian WhatsApp text parser + optional OpenAI fallback |
+| **PNG receipt renderer & templates** | `src/services/receiptRenderer.ts` | Satori JSX-like layout tree converted to 1080px PNG via `@resvg/resvg-js` |
+| **Database repositories** | `src/db/sqlite.ts` & `src/db/postgres.ts` | Dual storage layer implementing `DatabaseRepository` (`src/db/repository.ts`) |
+| **Postgres schema** | `db/schema.postgres.sql` | Canonical PostgreSQL schema with idempotent `ALTER TABLE` upgrades and seeded `app_settings` |
+| **Owner Admin UI** | `public/index.html`, `public/app.js` | WhatsApp Numbers Manager, Pricing & Credit Packs editor, Business overrides, and Owner Number Migration |
+
+### How to Add a New WhatsApp Command
+
+1. Open `src/services/botEngine.ts` and locate the command block inside `handleIncomingBotMessage()` (after onboarding and `pendingAction` checks, before `parseSaleMessage(text)`).
+2. Match the normalized uppercase text (e.g., `if (upper === 'MYCOMMAND')`).
+3. If the command restricts access to business owners, check `if (!isOwner)`.
+4. Return your response via `finalize([textReply(sender, '...')])` so the simulator/audit chat log records it automatically.
+5. Add the command to `formatHelpMessage()` and add an assertion in `src/scripts/verify-mvp.ts`.
+
+### How to Add or Modify a Receipt Template
+
+1. Open `src/services/receiptRenderer.ts`.
+2. Receipt layouts are pure Satori flex objects (no headless browser required — keep CSS flexbox-only).
+3. To support multiple templates, add a template key (e.g. `templateKey` on `businesses`), write a builder function returning a Satori node tree using `receipt`, `business`, and `formatMoney()`, and select it inside `renderReceiptPng()`.
+4. Keep embedded fonts from `assets/fonts/` so `₦`, `GH₵`, `£`, `$`, and `€` render cleanly on Linux containers.
+5. Verify rendering by running `npm test` and inspecting the generated PNGs under `data/verify/`.
 
 ## Quick Start (Zero API Keys Needed)
 
@@ -24,8 +59,8 @@ npm start
 ```
 
 Open `http://localhost:3000`:
-- **WhatsApp Simulator tab:** Test onboarding (`START`), logo upload, natural-language receipts, `TODAY`, `WEEK`, `FIND AKL-0001`, `ADD STAFF`, `UPDATE CURRENCY`, and `UPGRADE` (via sandbox Paystack checkout!).
-- **Owner Admin tab:** View revenue/usage stats and customize **any customer's currency** (`₦ NGN` default, or `$ USD`, `£ GBP`, `€ EUR`, `GH₵ GHS`, `KSh KES`, or any custom ISO/symbol), **plan tier**, **monthly limit**, **watermark override**, **receipt prefix**, **brand color**, and **Mode B direct sending**.
+- **WhatsApp Simulator tab:** Test onboarding (`START`), logo upload, natural-language receipts, `TODAY`, `WEEK`, `FIND AKL-0001`, `ADD STAFF`, `UPDATE CURRENCY`, `UPGRADE`, and `BUY CREDITS` (via sandbox Paystack checkout!).
+- **Owner Admin tab:** Manage **multiple WhatsApp numbers** (add, switch default, deactivate), edit **pricing & credit packs** live (`app_settings`), customize **any customer's currency/plan/credits/watermark/Mode B**, and **migrate an owner's WhatsApp number** while preserving their profile, credits, and receipt history.
 
 ## Run Automated Verification Suite
 
@@ -37,7 +72,7 @@ npm test
 
 1. **Database:** Create a free project on **Supabase** or **Neon**, set `DATABASE_URL=postgresql://...` (schema in `db/schema.postgres.sql` auto-applies on startup).
 2. **Hosting:** Deploy this repo to **Render** (`render.yaml` included), **Railway**, or **Fly.io** (uses `Dockerfile`, runs comfortably on 512MB RAM).
-3. **WhatsApp Cloud API:** Point Meta webhook to `https://your-domain/webhooks/whatsapp`, set `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, and `WHATSAPP_APP_SECRET`.
+3. **WhatsApp Cloud API:** Point Meta webhook to `https://your-domain/webhooks/whatsapp`, set `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, and `WHATSAPP_APP_SECRET`. On first boot, the env number auto-seeds into `whatsapp_channels` as the default active line; add or rotate lines anytime from the Owner Admin UI.
 4. **Paystack Billing:** Set `PAYSTACK_SECRET_KEY` and point Paystack webhook to `https://your-domain/webhooks/paystack`.
 5. **Protect Admin API:** Set `ADMIN_API_KEY` in production.
 
@@ -50,5 +85,6 @@ npm test
 - `FIND RCP-0001` — Re-sends any past receipt PNG
 - `ADD STAFF 0803...` / `STAFF` / `REMOVE STAFF 0803...` — Shop assistants (Pro)
 - `UPDATE LOGO` / `UPDATE NAME` / `UPDATE ADDRESS` / `UPDATE CURRENCY` / `UPDATE FOOTER` / `UPDATE COLOR`
-- `PLAN` — Shows monthly usage, currency, watermark & Mode B status
-- `UPGRADE` — Generates Paystack checkout link (or local sandbox link)
+- `PLAN` — Shows monthly usage, PAYG receipt credits, Mode B cap/credits, currency & watermark status
+- `UPGRADE` — Generates Paystack checkout link for Pro Monthly (default `₦3,500/mo`)
+- `BUY CREDITS` / `BUY STARTER` / `BUY GROWTH` / `BUY MODEB` — Purchase Pay-As-You-Go receipt or Mode B direct-send credits

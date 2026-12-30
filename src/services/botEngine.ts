@@ -1,4 +1,11 @@
+import {
+  authorizeAndConsumeReceiptBilling,
+  buildBillingCatalog,
+  getBusinessQuotaSnapshot,
+} from '../billing/wallet.js';
+import { resolveWhatsAppChannel } from '../channels/whatsappChannels.js';
 import { config } from '../config.js';
+import { getPricingConfig } from '../config/settings.js';
 import type { DatabaseRepository } from '../db/repository.js';
 import type {
   Business,
@@ -10,7 +17,7 @@ import type {
 } from '../types.js';
 import { formatMoney, resolveCurrencyInput } from '../utils/currency.js';
 import { formatDisplayPhone, normalizePhone } from '../utils/phone.js';
-import { createUpgradeCheckout } from './billing.js';
+import { createBillingCheckout } from './billing.js';
 import { looksLikeSaleMessage, parseSaleMessage } from './parser.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
@@ -37,27 +44,7 @@ export async function getBusinessQuota(
   db: DatabaseRepository,
   business: Business
 ): Promise<BusinessQuota> {
-  const isPaid = business.plan === 'pro' || business.plan === 'enterprise';
-  const monthlyUsed = await db.countReceiptsSince(business.id, startOfMonthIso());
-  const monthlyLimit =
-    business.customMonthlyLimit !== null
-      ? business.customMonthlyLimit
-      : isPaid
-      ? null
-      : config.freeMonthlyLimit;
-  const remaining = monthlyLimit === null ? null : Math.max(0, monthlyLimit - monthlyUsed);
-  const showWatermark =
-    business.showWatermarkOverride !== null ? business.showWatermarkOverride : !isPaid;
-  const canGenerate = monthlyLimit === null ? true : monthlyUsed < monthlyLimit;
-
-  return {
-    plan: business.plan,
-    monthlyUsed,
-    monthlyLimit,
-    remaining,
-    showWatermark,
-    canGenerate,
-  };
+  return getBusinessQuotaSnapshot(db, business);
 }
 
 function textReply(to: string, text: string): OutgoingBotReply {
@@ -68,11 +55,12 @@ function formatHelpMessage(business: Business, quota: BusinessQuota, isOwner: bo
   const limitLine =
     quota.monthlyLimit === null
       ? `Unlimited receipts (${quota.monthlyUsed} used this month)`
-      : `${quota.monthlyUsed}/${quota.monthlyLimit} receipts used this month`;
+      : `${quota.monthlyUsed}/${quota.monthlyLimit} free receipts used this month`;
 
   const lines = [
     `*${business.name || config.platformName} — Commands*`,
     `Plan: *${business.plan.toUpperCase()}* · ${limitLine}`,
+    `Credits: *${quota.receiptCreditsBalance}* receipt · *${quota.modeBCreditsBalance}* Mode B`,
     `Currency: *${business.currencyCode} (${business.currencySymbol.trim()})*`,
     ``,
     `🧾 *Generate a receipt:* just text the sale naturally!`,
@@ -82,7 +70,7 @@ function formatHelpMessage(business: Business, quota: BusinessQuota, isOwner: bo
     `• *TODAY* / *SUMMARY* — Today's sales total`,
     `• *WEEK* / *MONTH* — Period sales summary`,
     `• *FIND ${business.receiptPrefix}-0001* — Re-send any past receipt`,
-    `• *PLAN* — View quota & watermark status`,
+    `• *PLAN* — View quota, credits & watermark status`,
   ];
 
   if (isOwner) {
@@ -95,7 +83,8 @@ function formatHelpMessage(business: Business, quota: BusinessQuota, isOwner: bo
       `• *UPDATE COLOR #0F766E* — Brand accent color`,
       `• *ADD STAFF 0803...* — Let a shop assistant issue receipts`,
       `• *STAFF* / *REMOVE STAFF 0803...*`,
-      `• *UPGRADE* — Unlock unlimited receipts & remove watermark`
+      `• *UPGRADE* — Unlock Pro unlimited receipts + Mode B cap`,
+      `• *BUY CREDITS* / *BUY STARTER* / *BUY GROWTH* / *BUY MODEB*`
     );
   }
 
@@ -106,7 +95,11 @@ function buildReceiptCaption(
   business: Business,
   receipt: Receipt,
   quota: BusinessQuota,
-  customerDeliveryDetail?: string
+  options?: {
+    customerDeliveryDetail?: string;
+    usedReceiptCredit?: boolean;
+    billingNotice?: string;
+  }
 ): string {
   const totalStr = formatMoney(receipt.total, receipt.currencySymbol, receipt.currencyCode);
   const verifyUrl = `${config.publicBaseUrl}/verify/${receipt.verifyToken}`;
@@ -115,16 +108,30 @@ function buildReceiptCaption(
     `Verify: ${verifyUrl}`,
   ];
 
-  if (customerDeliveryDetail) {
-    lines.push(`📨 ${customerDeliveryDetail}`);
+  if (options?.customerDeliveryDetail) {
+    lines.push(`📨 ${options.customerDeliveryDetail}`);
   } else {
     lines.push(`↪️ Forward this PNG receipt straight to your customer.`);
   }
 
-  if (quota.monthlyLimit !== null) {
+  if (options?.billingNotice) {
+    lines.push(`ℹ️ ${options.billingNotice}`);
+  }
+
+  if (options?.usedReceiptCredit) {
     lines.push(
-      `_${quota.remaining} free receipt${quota.remaining === 1 ? '' : 's'} left this month. Text *UPGRADE* to remove watermark & go unlimited._`
+      `💳 _Used 1 receipt credit (watermark-free). ${quota.receiptCreditsBalance} receipt credit${quota.receiptCreditsBalance === 1 ? '' : 's'} left._`
     );
+  } else if (quota.monthlyLimit !== null) {
+    if (quota.remaining && quota.remaining > 0) {
+      lines.push(
+        `_${quota.remaining} free receipt${quota.remaining === 1 ? '' : 's'} left this month. Text *UPGRADE* or *BUY CREDITS* to remove watermark & go unlimited._`
+      );
+    } else if (quota.receiptCreditsBalance > 0) {
+      lines.push(
+        `_Free monthly quota reached. Next receipts use your ${quota.receiptCreditsBalance} PAYG credit(s) (watermark-free)._`
+      );
+    }
   }
   return lines.join('\n');
 }
@@ -134,42 +141,50 @@ async function generateAndDeliverReceipt(
   senderPhone: string,
   business: Business,
   sale: ParsedSale,
-  rawMessage: string
+  rawMessage: string,
+  whatsappPhoneNumberId?: string
 ): Promise<OutgoingBotReply[]> {
-  const quota = await getBusinessQuota(db, business);
+  const decision = await authorizeAndConsumeReceiptBilling(
+    db,
+    business,
+    Boolean(sale.customerPhone)
+  );
 
-  if (!quota.canGenerate) {
-    const payment = await createUpgradeCheckout(db, business, 'pro');
-    const priceStr = formatMoney(config.proMonthlyPriceNgn, '₦', 'NGN');
+  if (!decision.allowed) {
+    const pricing = await getPricingConfig(db);
+    const catalog = buildBillingCatalog(pricing);
+    const proPayment = await createBillingCheckout(db, business, 'pro_subscription');
+    const proPrice = formatMoney(pricing.proMonthlyPriceNgn, '₦', 'NGN');
+    const starterPrice = formatMoney(pricing.paygStarterPriceNgn, '₦', 'NGN');
+    const growthPrice = formatMoney(pricing.paygGrowthPriceNgn, '₦', 'NGN');
+
     return [
       textReply(
         senderPhone,
         [
-          `🚫 You've reached your *${quota.monthlyLimit} receipts/month* Free plan limit (${quota.monthlyUsed}/${quota.monthlyLimit} used).`,
+          `🚫 You've reached your *${decision.quota.monthlyLimit} receipts/month* Free plan limit (${decision.quota.monthlyUsed}/${decision.quota.monthlyLimit} used, 0 credits left).`,
           ``,
-          `Upgrade to *${config.proPlanLabel}* (${priceStr}/month) for:`,
-          `• Unlimited branded PNG receipts`,
-          `• *No* "Powered by ${config.platformName}" watermark`,
-          `• Staff WhatsApp accounts`,
-          `• Weekly & monthly sales summaries`,
+          `Choose how to keep issuing receipts:`,
+          `• *UPGRADE* — *${config.proPlanLabel}* (${proPrice}/mo): unlimited Mode A + ${pricing.proModeBMonthlyCap} Mode B/mo, watermark-free`,
+          `• *BUY STARTER* — ${catalog.payg_starter.credits} watermark-free credits (${starterPrice})`,
+          `• *BUY GROWTH* — ${catalog.payg_growth.credits} credits + ${catalog.payg_growth.modeBCredits} Mode B (${growthPrice})`,
+          `• *BUY CREDITS* — View all packs`,
           ``,
-          `👉 Upgrade instantly here:\n${payment.checkoutUrl}`,
+          `👉 Or upgrade to Pro right now:\n${proPayment.checkoutUrl}`,
         ].join('\n')
       ),
     ];
   }
 
+  const activeBusiness = decision.business;
   const subtotal =
     Math.round(sale.items.reduce((sum, item) => sum + item.lineTotal, 0) * 100) / 100;
   const discount = Math.max(0, sale.discount || 0);
   const deliveryFee = Math.max(0, sale.deliveryFee || 0);
   const total = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
 
-  const shouldTryModeB = Boolean(business.modeBEnabled && sale.customerPhone);
-  const deliveryMode: 'mode_a' | 'mode_b' = shouldTryModeB ? 'mode_b' : 'mode_a';
-
   const receipt = await db.createReceipt({
-    businessId: business.id,
+    businessId: activeBusiness.id,
     createdByPhone: senderPhone,
     customerName: sale.customerName || 'Walk-in Customer',
     customerPhone: sale.customerPhone,
@@ -179,37 +194,49 @@ async function generateAndDeliverReceipt(
     deliveryFee,
     total,
     paymentMethod: sale.paymentMethod || 'Transfer',
-    currencyCode: business.currencyCode,
-    currencySymbol: business.currencySymbol,
+    currencyCode: activeBusiness.currencyCode,
+    currencySymbol: activeBusiness.currencySymbol,
     rawMessage,
-    deliveryMode,
-    showWatermark: quota.showWatermark,
+    deliveryMode: decision.deliveryMode,
+    showWatermark: decision.showWatermark,
   });
 
-  const pngBuffer = await renderReceiptPng(receipt, business);
+  const pngBuffer = await renderReceiptPng(receipt, activeBusiness);
   const imagePath = storage.saveReceiptPng(receipt.id, pngBuffer);
   await db.updateReceiptImagePath(receipt.id, imagePath);
 
   let customerDelivery: OutgoingBotReply['customerDelivery'];
-  if (shouldTryModeB && sale.customerPhone) {
+  if (decision.deliveryMode === 'mode_b' && sale.customerPhone) {
+    const channelCreds = await resolveWhatsAppChannel(db, whatsappPhoneNumberId);
     const modeBRes = await sendModeBTemplateReceipt(
       sale.customerPhone,
-      business,
+      activeBusiness,
       receipt,
-      pngBuffer
+      pngBuffer,
+      channelCreds
     );
     customerDelivery = { to: sale.customerPhone, ...modeBRes };
+  } else if (decision.modeBSource === 'fallback_mode_a' && sale.customerPhone) {
+    customerDelivery = {
+      to: sale.customerPhone,
+      status: 'fallback_mode_a',
+      detail: decision.notice ?? 'Mode B exhausted; fell back to Mode A.',
+    };
   }
 
-  const updatedQuota = await getBusinessQuota(db, business);
+  const updatedQuota = await getBusinessQuota(db, activeBusiness);
   const verifyUrl = `${config.publicBaseUrl}/verify/${receipt.verifyToken}`;
   const imageUrl = `${config.publicBaseUrl}/api/receipts/${receipt.id}/image.png`;
-  const caption = buildReceiptCaption(
-    business,
-    receipt,
-    updatedQuota,
-    customerDelivery?.status !== 'skipped' ? customerDelivery?.detail : undefined
-  );
+  const caption = buildReceiptCaption(activeBusiness, receipt, updatedQuota, {
+    customerDeliveryDetail:
+      customerDelivery &&
+      customerDelivery.status !== 'skipped' &&
+      customerDelivery.status !== 'fallback_mode_a'
+        ? customerDelivery.detail
+        : undefined,
+    usedReceiptCredit: decision.usedReceiptCredit,
+    billingNotice: decision.notice,
+  });
 
   return [
     {
@@ -594,7 +621,14 @@ export async function handleIncomingBotMessage(
     const draft = business.pendingAction.draft;
     if (upper === 'YES' || upper === 'CONFIRM' || upper === 'OK' || upper === 'Y') {
       await db.updateBusiness(business.id, { pendingAction: { type: 'none' } });
-      const replies = await generateAndDeliverReceipt(db, sender, business, draft, 'Confirmed draft sale');
+      const replies = await generateAndDeliverReceipt(
+        db,
+        sender,
+        business,
+        draft,
+        'Confirmed draft sale',
+        msg.whatsappPhoneNumberId
+      );
       return finalize(replies);
     }
     if (upper === 'NO' || upper === 'CANCEL' || upper === 'N') {
@@ -614,6 +648,10 @@ export async function handleIncomingBotMessage(
   if (upper === 'PLAN' || upper === 'STATUS' || upper === 'ACCOUNT' || upper === 'QUOTA') {
     const quota = await getBusinessQuota(db, business);
     const staff = await db.listStaff(business.id);
+    const modeBLine =
+      quota.plan === 'free'
+        ? `Mode B direct-send credits: *${quota.modeBCreditsBalance}*`
+        : `Mode B this month: *${quota.modeBUsedThisMonth} / ${quota.modeBMonthlyCap}* (+ *${quota.modeBCreditsBalance}* PAYG credits)`;
     return finalize([
       textReply(
         sender,
@@ -621,11 +659,15 @@ export async function handleIncomingBotMessage(
           `*${business.name}* — Account Status`,
           `Plan: *${quota.plan.toUpperCase()}*`,
           `Receipts this month: *${quota.monthlyUsed}${quota.monthlyLimit !== null ? ` / ${quota.monthlyLimit}` : ' (Unlimited)'}*`,
+          `Receipt credit balance (PAYG): *${quota.receiptCreditsBalance}*`,
+          modeBLine,
           `Currency: *${business.currencyCode} (${business.currencySymbol.trim()})*`,
           `Watermark: *${quota.showWatermark ? `ON ("Powered by ${config.platformName}")` : 'OFF (Clean Branded)'}*`,
           `Direct-to-Customer (Mode B): *${business.modeBEnabled ? 'ENABLED' : 'OFF (Mode A — forward manually)'}*`,
           `Staff numbers: *${staff.length}*`,
-          quota.plan === 'free' ? `\nText *UPGRADE* to go unlimited & remove watermark.` : '',
+          quota.plan === 'free'
+            ? `\nText *UPGRADE* for Pro or *BUY CREDITS* for PAYG packs.`
+            : `\nText *BUY MODEB* if you need extra direct-send credits.`,
         ]
           .filter(Boolean)
           .join('\n')
@@ -880,23 +922,33 @@ export async function handleIncomingBotMessage(
     return finalize([textReply(sender, `✅ Brand accent color updated to *${accentColor}*.`)]);
   }
 
-  // UPGRADE command (Paystack or Sandbox checkout link)
+  // UPGRADE command (Paystack or Sandbox checkout link using dynamic app_settings pricing)
   if (upper === 'UPGRADE' || upper === 'PRO' || upper === 'BILLING') {
-    const quota = await getBusinessQuota(db, business);
+    const [quota, pricing] = await Promise.all([
+      getBusinessQuota(db, business),
+      getPricingConfig(db),
+    ]);
+    const catalog = buildBillingCatalog(pricing);
     if (quota.plan === 'pro' || quota.plan === 'enterprise') {
       return finalize([
         textReply(
           sender,
-          `✨ *${business.name}* is already on the *${quota.plan.toUpperCase()}* plan — unlimited receipts with no watermark!`
+          [
+            `✨ *${business.name}* is already on the *${quota.plan.toUpperCase()}* plan — unlimited watermark-free receipts + ${pricing.proModeBMonthlyCap} Mode B sends/mo!`,
+            `Mode B used this month: *${quota.modeBUsedThisMonth}/${quota.modeBMonthlyCap}* · Extra Mode B credits: *${quota.modeBCreditsBalance}*`,
+            `Need more direct customer sends? Text *BUY MODEB* (${formatMoney(catalog.payg_mode_b_addon.amountNgn, '₦', 'NGN')} for ${catalog.payg_mode_b_addon.modeBCredits} sends).`,
+          ].join('\n')
         ),
       ]);
     }
 
-    const payment = await createUpgradeCheckout(db, business, 'pro');
-    const priceStr = formatMoney(config.proMonthlyPriceNgn, '₦', 'NGN');
+    const payment = await createBillingCheckout(db, business, 'pro_subscription');
+    const proPrice = formatMoney(pricing.proMonthlyPriceNgn, '₦', 'NGN');
+    const starterPrice = formatMoney(pricing.paygStarterPriceNgn, '₦', 'NGN');
+    const growthPrice = formatMoney(pricing.paygGrowthPriceNgn, '₦', 'NGN');
     const modeNote =
       payment.provider === 'sandbox'
-        ? `\n_(Sandbox test checkout — click to simulate instant Paystack upgrade!)_`
+        ? `\n_(Sandbox test checkout — click to simulate instant Paystack payment!)_`
         : '';
 
     return finalize([
@@ -904,13 +956,77 @@ export async function handleIncomingBotMessage(
         sender,
         [
           `🚀 *Upgrade ${business.name} to ${config.proPlanLabel}*`,
-          `Price: *${priceStr}/month*`,
+          `Price: *${proPrice}/month*`,
           ``,
           `What unlocks immediately:`,
-          `• Unlimited branded PNG receipts`,
-          `• Remove *"Powered by ${config.platformName}"* watermark`,
+          `• Unlimited watermark-free Mode A PNG receipts`,
+          `• *${pricing.proModeBMonthlyCap}* Mode B direct-to-customer sends/month`,
           `• Staff WhatsApp accounts (\`ADD STAFF\`)`,
           `• Weekly & monthly sales summaries`,
+          ``,
+          `Or buy Pay-As-You-Go credits (no monthly commitment):`,
+          `• *BUY STARTER* — ${catalog.payg_starter.credits} receipts (${starterPrice})`,
+          `• *BUY GROWTH* — ${catalog.payg_growth.credits} receipts + ${catalog.payg_growth.modeBCredits} Mode B (${growthPrice})`,
+          `• *BUY MODEB* — ${catalog.payg_mode_b_addon.modeBCredits} Mode B sends (${formatMoney(catalog.payg_mode_b_addon.amountNgn, '₦', 'NGN')})`,
+          ``,
+          `💳 Pay securely for Pro here:\n${payment.checkoutUrl}${modeNote}`,
+        ].join('\n')
+      ),
+    ]);
+  }
+
+  // BUY CREDITS menu
+  if (upper === 'BUY CREDITS' || upper === 'CREDITS' || upper === 'TOPUP' || upper === 'BUY') {
+    const pricing = await getPricingConfig(db);
+    const catalog = buildBillingCatalog(pricing);
+    return finalize([
+      textReply(
+        sender,
+        [
+          `💳 *Pay-As-You-Go Credit Packs — ${business.name}*`,
+          `Current balance: *${business.receiptCreditsBalance}* receipt credits · *${business.modeBCreditsBalance}* Mode B credits`,
+          ``,
+          `• *BUY STARTER* — *${formatMoney(catalog.payg_starter.amountNgn, '₦', 'NGN')}*`,
+          `  ${catalog.payg_starter.credits} watermark-free receipt credits${catalog.payg_starter.modeBCredits > 0 ? ` + ${catalog.payg_starter.modeBCredits} Mode B` : ''}`,
+          `• *BUY GROWTH* — *${formatMoney(catalog.payg_growth.amountNgn, '₦', 'NGN')}*`,
+          `  ${catalog.payg_growth.credits} watermark-free receipt credits + ${catalog.payg_growth.modeBCredits} Mode B sends`,
+          `• *BUY MODEB* — *${formatMoney(catalog.payg_mode_b_addon.amountNgn, '₦', 'NGN')}*`,
+          `  ${catalog.payg_mode_b_addon.modeBCredits} Mode B direct-to-customer sends`,
+          ``,
+          `Or text *UPGRADE* for *${config.proPlanLabel}* (*${formatMoney(pricing.proMonthlyPriceNgn, '₦', 'NGN')}/mo*).`,
+        ].join('\n')
+      ),
+    ]);
+  }
+
+  // PAYG checkout commands
+  if (upper === 'BUY STARTER' || upper === 'BUY GROWTH' || upper === 'BUY MODEB') {
+    const purchaseType =
+      upper === 'BUY STARTER'
+        ? 'payg_starter'
+        : upper === 'BUY GROWTH'
+        ? 'payg_growth'
+        : 'payg_mode_b_addon';
+    const pricing = await getPricingConfig(db);
+    const item = buildBillingCatalog(pricing)[purchaseType];
+    const payment = await createBillingCheckout(db, business, purchaseType);
+    const priceStr = formatMoney(item.amountNgn, '₦', 'NGN');
+    const modeNote =
+      payment.provider === 'sandbox'
+        ? `\n_(Sandbox test checkout — click to simulate instant Paystack payment!)_`
+        : '';
+
+    const grants: string[] = [];
+    if (item.credits > 0) grants.push(`${item.credits} watermark-free receipt credits`);
+    if (item.modeBCredits > 0) grants.push(`${item.modeBCredits} Mode B direct-send credits`);
+
+    return finalize([
+      textReply(
+        sender,
+        [
+          `🧾 *${item.label}*`,
+          `Price: *${priceStr}*`,
+          `Includes: *${grants.join(' + ')}*`,
           ``,
           `💳 Pay securely here:\n${payment.checkoutUrl}${modeNote}`,
         ].join('\n')
@@ -971,6 +1087,13 @@ export async function handleIncomingBotMessage(
   }
 
   // High confidence — generate & return branded PNG receipt right away!
-  const replies = await generateAndDeliverReceipt(db, sender, business, parsed, text);
+  const replies = await generateAndDeliverReceipt(
+    db,
+    sender,
+    business,
+    parsed,
+    text,
+    msg.whatsappPhoneNumberId
+  );
   return finalize(replies);
 }
