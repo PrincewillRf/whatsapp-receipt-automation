@@ -1,0 +1,60 @@
+import express, { type Request } from 'express';
+import path from 'node:path';
+import { config } from './config.js';
+import { getDb, getDbMode } from './db/index.js';
+import { adminRouter } from './routes/admin.js';
+import { publicRouter } from './routes/public.js';
+import { simulatorRouter } from './routes/simulator.js';
+import { webhooksRouter } from './routes/webhooks.js';
+import { isPaystackConfigured } from './services/billing.js';
+import { isWhatsAppConfigured } from './services/whatsapp.js';
+
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+}
+
+async function start(): Promise<void> {
+  await getDb();
+
+  const app = express();
+  app.use(
+    express.json({
+      limit: '8mb',
+      verify: (req: RawBodyRequest, _res, buf) => {
+        req.rawBody = buf;
+      },
+    })
+  );
+  app.use(express.urlencoded({ extended: true }));
+
+  app.use('/webhooks', webhooksRouter);
+  app.use('/api/admin', adminRouter);
+  app.use('/api/sim', simulatorRouter);
+  app.use('/', publicRouter);
+
+  const publicDir = path.resolve(process.cwd(), 'public');
+  app.use(express.static(publicDir));
+
+  app.get('*', (_req, res) => {
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  app.listen(config.port, '0.0.0.0', () => {
+    console.log('');
+    console.log(`  ╔══════════════════════════════════════════════════════╗`);
+    console.log(`  ║  ${config.platformName.padEnd(10)} WhatsApp Receipt SaaS — READY          ║`);
+    console.log(`  ╠══════════════════════════════════════════════════════╣`);
+    console.log(`  ║  Simulator & Admin : http://localhost:${String(config.port).padEnd(14)} ║`);
+    console.log(`  ║  Database          : ${getDbMode().toUpperCase().padEnd(31)} ║`);
+    console.log(`  ║  Default Currency  : ${`${config.defaultCurrencyCode} (${config.defaultCurrencySymbol})`.padEnd(31)} ║`);
+    console.log(`  ║  WhatsApp API      : ${(isWhatsAppConfigured() ? 'LIVE' : 'SIMULATOR MODE').padEnd(31)} ║`);
+    console.log(`  ║  Paystack Billing  : ${(isPaystackConfigured() ? 'LIVE' : 'SANDBOX CHECKOUT').padEnd(31)} ║`);
+    console.log(`  ╚══════════════════════════════════════════════════════╝`);
+    console.log('');
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

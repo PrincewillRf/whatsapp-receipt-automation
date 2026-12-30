@@ -1,0 +1,136 @@
+import { Router, type Request } from 'express';
+import { config } from '../config.js';
+import { getDb } from '../db/index.js';
+import { verifyPaystackSignature } from '../services/billing.js';
+import { handleIncomingBotMessage } from '../services/botEngine.js';
+import {
+  downloadWhatsAppMedia,
+  sendWhatsAppImage,
+  sendWhatsAppText,
+  verifyWhatsAppSignature,
+} from '../services/whatsapp.js';
+
+export const webhooksRouter = Router();
+
+interface RawBodyRequest extends Request {
+  rawBody?: Buffer;
+}
+
+// Meta WhatsApp Webhook verification challenge
+webhooksRouter.get('/whatsapp', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (mode === 'subscribe' && token === config.whatsapp.verifyToken) {
+    res.status(200).send(String(challenge ?? ''));
+    return;
+  }
+  res.status(403).send('Forbidden');
+});
+
+// Meta WhatsApp incoming message handler
+webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
+  const signature = req.header('x-hub-signature-256');
+  if (req.rawBody && !verifyWhatsAppSignature(req.rawBody, signature)) {
+    res.status(401).send('Invalid signature');
+    return;
+  }
+
+  // Acknowledge fast so Meta doesn't retry while PNG renders
+  res.sendStatus(200);
+
+  try {
+    const db = await getDb();
+    const entries = (req.body?.entry ?? []) as Array<{
+      changes?: Array<{
+        value?: {
+          contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
+          messages?: Array<{
+            from: string;
+            type: string;
+            text?: { body?: string };
+            image?: { id?: string; caption?: string; mime_type?: string };
+          }>;
+        };
+      }>;
+    }>;
+
+    for (const entry of entries) {
+      for (const change of entry.changes ?? []) {
+        const value = change.value;
+        const contactName = value?.contacts?.[0]?.profile?.name;
+
+        for (const message of value?.messages ?? []) {
+          let imageBuffer: Buffer | undefined;
+          let imageMimeType: string | undefined;
+          let text = '';
+
+          if (message.type === 'text') {
+            text = message.text?.body ?? '';
+          } else if (message.type === 'image' && message.image?.id) {
+            text = message.image.caption ?? '';
+            const media = await downloadWhatsAppMedia(message.image.id);
+            if (media) {
+              imageBuffer = media.buffer;
+              imageMimeType = media.mimeType;
+            }
+          } else {
+            continue;
+          }
+
+          const replies = await handleIncomingBotMessage(db, {
+            senderPhone: message.from,
+            text,
+            imageBuffer,
+            imageMimeType,
+            profileName: contactName,
+            channel: 'whatsapp',
+          });
+
+          for (const reply of replies) {
+            if (reply.type === 'image' && reply.imageBuffer) {
+              await sendWhatsAppImage(
+                reply.to,
+                reply.imageBuffer,
+                reply.caption ?? '',
+                `${reply.receipt?.receiptNumber ?? 'receipt'}.png`
+              );
+            } else if (reply.text) {
+              await sendWhatsAppText(reply.to, reply.text);
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Error processing WhatsApp webhook:', err);
+  }
+});
+
+// Paystack charge.success webhook -> auto-upgrade business to Pro!
+webhooksRouter.post('/paystack', async (req: RawBodyRequest, res) => {
+  const sig = req.header('x-paystack-signature');
+  if (config.paystack.secretKey && (!req.rawBody || !verifyPaystackSignature(req.rawBody, sig))) {
+    res.status(401).json({ error: 'Invalid Paystack signature' });
+    return;
+  }
+
+  const event = req.body as {
+    event?: string;
+    data?: { reference?: string; status?: string };
+  };
+
+  if (event?.event === 'charge.success' && event.data?.reference) {
+    const db = await getDb();
+    const result = await db.markPaymentSuccess(event.data.reference);
+    if (result) {
+      await sendWhatsAppText(
+        result.business.ownerPhone,
+        `🎉 Payment confirmed (${result.payment.reference})! *${result.business.name}* is now on *${config.proPlanLabel}* — unlimited receipts & watermark removed.`
+      );
+    }
+  }
+
+  res.sendStatus(200);
+});

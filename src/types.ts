@@ -1,0 +1,166 @@
+export type PlanTier = 'free' | 'pro' | 'enterprise';
+
+export type OnboardingStep =
+  | 'name'
+  | 'contact'
+  | 'logo'
+  | 'currency'
+  | 'footer'
+  | 'completed';
+
+export type PendingAction =
+  | { type: 'none' }
+  | { type: 'update_logo' }
+  | { type: 'update_name' }
+  | { type: 'update_address' }
+  | { type: 'update_currency' }
+  | { type: 'update_footer' }
+  | { type: 'update_color' }
+  | { type: 'confirm_sale'; draft: ParsedSale };
+
+export interface Business {
+  id: string;
+  ownerPhone: string;
+  name: string;
+  displayPhone: string;
+  address: string;
+  logoPath: string | null;
+  currencyCode: string;
+  currencySymbol: string;
+  receiptPrefix: string;
+  nextReceiptSeq: number;
+  footerNote: string;
+  accentColor: string;
+  plan: PlanTier;
+  /** Null means use plan default (free -> config.freeMonthlyLimit, pro/enterprise -> unlimited). */
+  customMonthlyLimit: number | null;
+  /** Null means use plan default (free -> true, pro/enterprise -> false). */
+  showWatermarkOverride: boolean | null;
+  /** Pro Mode B: direct send to customer WhatsApp using Utility template. */
+  modeBEnabled: boolean;
+  onboardingStep: OnboardingStep;
+  pendingAction: PendingAction;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StaffMember {
+  id: string;
+  businessId: string;
+  phone: string;
+  label: string;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface ReceiptItem {
+  name: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface Receipt {
+  id: string;
+  businessId: string;
+  receiptNumber: string;
+  verifyToken: string;
+  createdByPhone: string;
+  customerName: string;
+  customerPhone: string | null;
+  items: ReceiptItem[];
+  subtotal: number;
+  discount: number;
+  deliveryFee: number;
+  total: number;
+  paymentMethod: string;
+  currencyCode: string;
+  currencySymbol: string;
+  rawMessage: string;
+  deliveryMode: 'mode_a' | 'mode_b';
+  showWatermark: boolean;
+  imagePath: string | null;
+  createdAt: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  businessId: string;
+  reference: string;
+  provider: 'paystack' | 'sandbox';
+  amountNgn: number;
+  status: 'pending' | 'success' | 'failed';
+  checkoutUrl: string;
+  planTarget: PlanTier;
+  createdAt: string;
+  paidAt: string | null;
+}
+
+export interface ParsedSale {
+  customerName: string;
+  customerPhone: string | null;
+  items: ReceiptItem[];
+  discount: number;
+  deliveryFee: number;
+  paymentMethod: string;
+  confidence: 'high' | 'medium' | 'low';
+  missingFields: string[];
+  notes?: string;
+}
+
+export interface IncomingBotMessage {
+  senderPhone: string;
+  text?: string;
+  imageBuffer?: Buffer;
+  imageMimeType?: string;
+  profileName?: string;
+  channel: 'whatsapp' | 'simulator';
+}
+
+export interface OutgoingBotReply {
+  to: string;
+  type: 'text' | 'image';
+  text?: string;
+  caption?: string;
+  imageBuffer?: Buffer;
+  imageMimeType?: string;
+  receipt?: {
+    id: string;
+    receiptNumber: string;
+    verifyToken: string;
+    verifyUrl: string;
+    imageUrl: string;
+    total: number;
+    currencySymbol: string;
+    currencyCode: string;
+    showWatermark: boolean;
+    deliveryMode: 'mode_a' | 'mode_b';
+  };
+  /** When Mode B sends directly to customer, record the secondary message too. */
+  customerDelivery?: {
+    to: string;
+    status: 'sent' | 'queued_no_meta_creds' | 'skipped';
+    detail: string;
+  };
+}
+
+export interface ChatMessageLog {
+  id: string;
+  businessId: string | null;
+  senderPhone: string;
+  direction: 'in' | 'out';
+  messageType: 'text' | 'image';
+  body: string;
+  mediaUrl: string | null;
+  receiptNumber: string | null;
+  createdAt: string;
+}
+
+export interface BusinessQuota {
+  plan: PlanTier;
+  monthlyUsed: number;
+  monthlyLimit: number | null; // null = unlimited
+  remaining: number | null;
+  showWatermark: boolean;
+  canGenerate: boolean;
+}

@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SlipBot — WhatsApp Receipt Bot Simulator & Admin</title>
+  <meta name="description" content="Test the multi-tenant WhatsApp-only PNG receipt bot, customize currencies per business, and manage Free/Pro monetization plans." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">SB</div>
+      <div class="brand-text">
+        <h1 class="brand-title">SlipBot</h1>
+        <span class="brand-sub" id="env-status">Loading runtime status…</span>
+      </div>
+    </div>
+
+    <nav class="view-switch" role="tablist" aria-label="Workspace view">
+      <button id="tab-sim" class="switch-btn active" role="tab" aria-selected="true">WhatsApp Simulator</button>
+      <button id="tab-admin" class="switch-btn" role="tab" aria-selected="false">Owner Admin</button>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <!-- VIEW 1: WHATSAPP SIMULATOR -->
+    <section id="view-sim" class="sim-layout">
+      <aside class="sidebar">
+        <div class="sidebar-section">
+          <div class="sidebar-label">Test New WhatsApp Number</div>
+          <form id="new-phone-form" class="new-phone-row">
+            <input id="new-phone-input" type="text" placeholder="0803 555 0199" autocomplete="off" />
+            <button type="submit" class="btn-small">Open</button>
+          </form>
+        </div>
+
+        <div class="sidebar-section sidebar-grow">
+          <div class="sidebar-label">Business & Staff Chats</div>
+          <div id="account-list" class="account-list"></div>
+        </div>
+      </aside>
+
+      <div class="chat-panel">
+        <div class="chat-header">
+          <div class="chat-peer">
+            <div id="chat-avatar" class="peer-avatar">SB</div>
+            <div>
+              <div class="peer-title-row">
+                <span id="chat-title" class="peer-title">Select or open a chat</span>
+                <span id="chat-role-badge" class="badge hidden"></span>
+              </div>
+              <div id="chat-subtitle" class="peer-subtitle">WhatsApp-only PNG receipt bot (Mode A default)</div>
+            </div>
+          </div>
+          <div class="chat-header-actions">
+            <span id="chat-quota-pill" class="quota-pill hidden"></span>
+            <button id="clear-chat-btn" class="btn-ghost" title="Clear local chat transcript">Clear</button>
+          </div>
+        </div>
+
+        <div id="chat-messages" class="chat-messages" aria-live="polite"></div>
+
+        <div class="quick-chips" aria-label="Quick test commands">
+          <button class="chip" data-text="START">START</button>
+          <button class="chip" data-text="Paid! Ada Obi bought 2x Sneakers at 25,000 each and 1x Socks at 3,000. Transfer confirmed.">Sample Sale (₦)</button>
+          <button class="chip" data-text="Tunde - 1x Hoodie @ 18k, 2x Cap @ 4k, delivery 2500, discount 1000, cash">Shorthand Sale</button>
+          <button class="chip" data-text="TODAY">TODAY</button>
+          <button class="chip" data-text="WEEK">WEEK</button>
+          <button class="chip" data-text="PLAN">PLAN</button>
+          <button class="chip" data-text="UPGRADE">UPGRADE</button>
+          <button class="chip" data-text="HELP">HELP</button>
+        </div>
+
+        <form id="chat-form" class="chat-composer">
+          <input id="logo-file-input" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+          <button id="upload-logo-btn" type="button" class="icon-btn" title="Upload business logo image">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <input id="chat-input" type="text" placeholder="Type a sale message (e.g. Paid! Ada bought 2x Shoes at 20k transfer) or command…" autocomplete="off" />
+          <button id="send-btn" type="submit" class="send-btn">Send</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- VIEW 2: OWNER ADMIN CONSOLE -->
+    <section id="view-admin" class="admin-layout hidden">
+      <div class="stats-grid" id="admin-stats"></div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Customer Accounts & Custom Overrides</h2>
+            <p class="panel-sub">Default currency is Naira (<code>₦ NGN</code>). Customize currency, plan tier, receipt limit, watermark, or Mode B per business.</p>
+          </div>
+          <button id="refresh-admin-btn" class="btn-outline">Refresh</button>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Business</th>
+                <th>Owner Phone</th>
+                <th>Currency</th>
+                <th>Plan</th>
+                <th>Usage / Month</th>
+                <th>Watermark</th>
+                <th>Delivery</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="admin-businesses-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2>Recent Generated PNG Receipts</h2>
+            <p class="panel-sub">Click any receipt to preview full-resolution PNG or open its public QR verification page.</p>
+          </div>
+        </div>
+        <div id="admin-receipts-grid" class="receipts-grid"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- EDIT BUSINESS MODAL -->
+  <div id="edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="edit-modal-title">Customize Customer Account</h3>
+        <button id="edit-modal-close" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="edit-business-form" class="modal-form">
+        <input type="hidden" id="edit-biz-id" />
+
+        <div class="form-row">
+          <label for="edit-biz-name">Business Name</label>
+          <input id="edit-biz-name" type="text" required />
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="edit-currency-preset">Currency Preset</label>
+            <select id="edit-currency-preset"></select>
+          </div>
+          <div class="form-row">
+            <label for="edit-prefix">Receipt Prefix</label>
+            <input id="edit-prefix" type="text" maxlength="8" placeholder="RCP" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="edit-currency-code">Custom ISO Code</label>
+            <input id="edit-currency-code" type="text" maxlength="10" placeholder="NGN" />
+          </div>
+          <div class="form-row">
+            <label for="edit-currency-symbol">Custom Symbol</label>
+            <input id="edit-currency-symbol" type="text" maxlength="8" placeholder="₦" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="edit-plan">Plan Tier</label>
+            <select id="edit-plan">
+              <option value="free">Free (15/mo + Watermark)</option>
+              <option value="pro">Pro (Unlimited + No Watermark)</option>
+              <option value="enterprise">Enterprise (Custom)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="edit-monthly-limit">Custom Monthly Limit</label>
+            <input id="edit-monthly-limit" type="number" min="1" max="100000" placeholder="Default by plan" />
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div class="form-row">
+            <label for="edit-watermark">Watermark Setting</label>
+            <select id="edit-watermark">
+              <option value="auto">Auto (ON for Free, OFF for Pro)</option>
+              <option value="on">Force ON ("Powered by SlipBot")</option>
+              <option value="off">Force OFF (Clean Branded)</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label for="edit-accent">Brand Accent Color</label>
+            <div class="color-row">
+              <input id="edit-accent" type="color" value="#0F766E" />
+              <input id="edit-accent-hex" type="text" maxlength="7" value="#0F766E" />
+            </div>
+          </div>
+        </div>
+
+        <label class="checkbox-row">
+          <input id="edit-mode-b" type="checkbox" />
+          <span>Enable <strong>Mode B</strong> (direct-to-customer Utility template send when customer phone is provided)</span>
+        </label>
+
+        <div class="form-row">
+          <label for="edit-footer">Receipt Footer Note</label>
+          <input id="edit-footer" type="text" maxlength="200" placeholder="Thank you for your patronage!" />
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" id="edit-cancel-btn" class="btn-outline">Cancel</button>
+          <button type="submit" class="send-btn">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- PNG LIGHTBOX -->
+  <div id="lightbox" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Receipt preview">
+    <div class="lightbox-card">
+      <div class="lightbox-bar">
+        <span id="lightbox-title" class="lightbox-title">Receipt PNG</span>
+        <div class="lightbox-btns">
+          <a id="lightbox-verify" class="btn-outline" href="#" target="_blank" rel="noopener">Verify Link</a>
+          <a id="lightbox-download" class="btn-small" href="#" download>Download PNG</a>
+          <button id="lightbox-close" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+      </div>
+      <div class="lightbox-img-wrap">
+        <img id="lightbox-img" src="" alt="Rendered receipt PNG" />
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

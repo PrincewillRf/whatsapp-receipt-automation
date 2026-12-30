@@ -1,0 +1,53 @@
+import dotenv from 'dotenv';
+import path from 'node:path';
+
+dotenv.config();
+
+const parseIntEnv = (value: string | undefined, fallback: number): number => {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+};
+
+export const config = {
+  port: parseIntEnv(process.env.PORT, 3000),
+  publicBaseUrl: (process.env.PUBLIC_BASE_URL || 'http://localhost:3000').replace(/\/+$/, ''),
+  platformName: process.env.PLATFORM_NAME || 'SlipBot',
+  platformTagline: process.env.PLATFORM_TAGLINE || 'Instant WhatsApp Receipts',
+
+  // Monetization defaults
+  freeMonthlyLimit: parseIntEnv(process.env.FREE_MONTHLY_LIMIT, 15),
+  proMonthlyPriceNgn: parseIntEnv(process.env.PRO_MONTHLY_PRICE_NGN, 5000),
+  proPlanLabel: process.env.PRO_PLAN_LABEL || 'Pro Monthly',
+
+  // Default currency (can be customized per business by vendor or admin)
+  defaultCurrencyCode: (process.env.DEFAULT_CURRENCY_CODE || 'NGN').toUpperCase(),
+  defaultCurrencySymbol: process.env.DEFAULT_CURRENCY_SYMBOL || '₦',
+
+  // Admin auth (optional for local dev; always set in production)
+  adminApiKey: process.env.ADMIN_API_KEY || '',
+
+  // Database (PostgreSQL when DATABASE_URL is set; zero-config SQLite otherwise)
+  databaseUrl: process.env.DATABASE_URL || '',
+  dataDir: path.resolve(process.cwd(), process.env.DATA_DIR || './data'),
+
+  // Meta WhatsApp Cloud API
+  whatsapp: {
+    verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || 'slipbot-verify-token',
+    accessToken: process.env.WHATSAPP_ACCESS_TOKEN || '',
+    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
+    appSecret: process.env.WHATSAPP_APP_SECRET || '',
+    receiptTemplateName: process.env.WHATSAPP_RECEIPT_TEMPLATE_NAME || '',
+    apiVersion: process.env.WHATSAPP_API_VERSION || 'v21.0',
+  },
+
+  // Optional AI parser fallback
+  openai: {
+    apiKey: process.env.OPENAI_API_KEY || '',
+    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+  },
+
+  // Paystack billing
+  paystack: {
+    secretKey: process.env.PAYSTACK_SECRET_KEY || '',
+  },
+} as const;
