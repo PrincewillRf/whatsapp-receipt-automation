@@ -673,6 +673,7 @@ html, body {
   padding: 22px 26px 40px;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: 20px;
   max-width: 1260px;
   margin: 0 auto;
@@ -680,6 +681,8 @@ html, body {
 }
 
 .stats-grid {
+  flex: 0 0 auto;
+  height: auto;
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 14px;
@@ -690,6 +693,7 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 16px 18px;
+  height: auto;
 }
 
 .stat-label {
@@ -712,18 +716,23 @@ html, body {
 }
 
 .panel {
+  flex: 0 0 auto;
+  height: auto;
+  overflow: visible;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  overflow: hidden;
+  position: relative;
 }
 
 .panel-header {
   padding: 16px 20px;
   border-bottom: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -740,13 +749,23 @@ html, body {
 }
 
 .table-wrap {
+  display: block;
+  width: 100%;
+  min-height: 120px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: 0 0 var(--radius) var(--radius);
 }
 
 .data-table {
   width: 100%;
+  min-width: 720px;
   border-collapse: collapse;
   font-size: 13px;
+}
+
+.accounts-table {
+  min-width: 980px;
 }
 
 .data-table th {
@@ -759,6 +778,7 @@ html, body {
   padding: 11px 16px;
   background: var(--surface-muted);
   border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .data-table td {
@@ -1054,15 +1074,29 @@ html, body {
 }
 
 .settings-grid {
-  padding: 16px 20px;
+  height: auto;
+  overflow: visible;
+  padding: 18px 20px 20px;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 12px;
+  gap: 14px;
+}
+
+.settings-grid .form-row,
+.form-grid-4 .form-row {
+  min-width: 0;
+}
+
+.settings-grid input,
+.form-grid-4 input {
+  width: 100%;
+  min-width: 0;
 }
 
 .setting-desc {
   font-size: 11px;
   color: var(--text-muted);
+  line-height: 1.35;
 }
 
 .inline-form-actions {

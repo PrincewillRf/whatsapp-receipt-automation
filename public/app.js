@@ -627,7 +627,7 @@ async function loadAdminOverview() {
 
   const tbody = $('admin-businesses-body');
   if (!businesses.length) {
-    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#64748b;padding:24px">No businesses yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;color:#64748b;padding:24px">No businesses yet.</td></tr>`;
   } else {
     tbody.innerHTML = businesses
       .map((b) => {
@@ -636,6 +636,7 @@ async function loadAdminOverview() {
             ? `${b.quota.monthlyUsed} / ∞`
             : `${b.quota.monthlyUsed} / ${b.quota.monthlyLimit}`;
         const creditsLabel = `${b.receiptCreditsBalance ?? 0} rcp · ${b.modeBCreditsBalance ?? 0} B`;
+        const tplLabel = `${b.templateKey || 'modern'}${b.hasCustomTemplate ? ' (bg)' : ''}`;
         return `
           <tr>
             <td>
@@ -643,7 +644,7 @@ async function loadAdminOverview() {
                 <span class="biz-dot" style="background:${esc(b.accentColor)}"></span>
                 <div>
                   <div class="biz-name">${esc(b.name || 'Onboarding…')}</div>
-                  <div class="biz-prefix">Prefix: ${esc(b.receiptPrefix)} · ${b.staff.length} staff · ${esc(b.templateKey || 'modern')}${b.hasCustomTemplate ? ' (bg)' : ''}</div>
+                  <div class="biz-prefix">Prefix: ${esc(b.receiptPrefix)} · ${b.staff.length} staff</div>
                 </div>
               </div>
             </td>
@@ -652,12 +653,14 @@ async function loadAdminOverview() {
             <td><span class="badge ${esc(b.plan)}">${esc(b.plan)}</span></td>
             <td>${esc(usage)}</td>
             <td>${esc(creditsLabel)}</td>
+            <td>${esc(b.modeBUsedThisMonth ?? 0)}</td>
+            <td>${esc(tplLabel)}</td>
             <td>${b.quota.showWatermark ? 'ON' : 'OFF'}</td>
             <td>${b.modeBEnabled ? '<span class="badge mode-b">Mode B</span>' : 'Mode A'}</td>
             <td>
               <div class="btn-group">
-                <button class="btn-outline" data-edit="${esc(b.id)}">Customize</button>
-                <button class="btn-outline" data-migrate="${esc(b.id)}">Migrate #</button>
+                <button type="button" class="btn-outline" data-edit="${esc(b.id)}">Customize</button>
+                <button type="button" class="btn-outline" data-migrate="${esc(b.id)}">Migrate #</button>
               </div>
             </td>
           </tr>`;
