@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { buildBillingCatalog } from '../billing/wallet.js';
 import { hasLiveWhatsAppChannel, resolveWhatsAppChannel } from '../channels/whatsappChannels.js';
+import { renderNotFoundHtml, renderVerificationHtml } from '../commerce/index.js';
 import { config } from '../config.js';
 import { getPricingConfig } from '../config/settings.js';
 import { getDb, getDbMode } from '../db/index.js';
@@ -54,6 +55,17 @@ publicRouter.get('/api/receipts/:id/image.png', async (req, res) => {
     `inline; filename="${hydrated.receipt.receiptNumber}.png"`
   );
   res.send(hydrated.buffer);
+});
+
+publicRouter.get('/v/:receiptCode', async (req, res) => {
+  const db = await getDb();
+  const code = req.params.receiptCode.trim();
+  const found = await db.findReceiptByCode(code);
+  if (!found) {
+    res.status(404).type('html').send(renderNotFoundHtml(code));
+    return;
+  }
+  res.type('html').send(renderVerificationHtml(found.receipt, found.business));
 });
 
 publicRouter.get('/verify/:token', async (req, res) => {

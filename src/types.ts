@@ -12,6 +12,7 @@ export type OnboardingStep =
   | 'logo'
   | 'currency'
   | 'footer'
+  | 'bank'
   | 'completed';
 
 export type PendingAction =
@@ -37,6 +38,9 @@ export interface Business {
   nextReceiptSeq: number;
   footerNote: string;
   accentColor: string;
+  bankName: string;
+  accountNumber: string;
+  accountName: string;
   plan: PlanTier;
   /** Null means use plan default (free -> config.freeMonthlyLimit, pro/enterprise -> unlimited). */
   customMonthlyLimit: number | null;

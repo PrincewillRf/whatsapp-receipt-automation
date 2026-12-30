@@ -35,6 +35,9 @@ export interface UpdateBusinessInput {
   receiptPrefix?: string;
   footerNote?: string;
   accentColor?: string;
+  bankName?: string;
+  accountNumber?: string;
+  accountName?: string;
   plan?: PlanTier;
   customMonthlyLimit?: number | null;
   showWatermarkOverride?: boolean | null;
@@ -85,6 +88,13 @@ export interface CreateReceiptInput {
   imagePath?: string | null;
 }
 
+export interface UpdateReceiptPaymentInput {
+  amountPaid: number;
+  balanceDue: number;
+  paymentStatus: Receipt['paymentStatus'];
+  paymentMethod?: string;
+}
+
 export interface SalesSummary {
   count: number;
   totalAmount: number;
@@ -118,8 +128,10 @@ export interface DatabaseRepository {
   /** Atomically increments next_receipt_seq on the business and inserts the receipt. */
   createReceipt(input: CreateReceiptInput): Promise<Receipt>;
   updateReceiptImagePath(receiptId: string, imagePath: string): Promise<void>;
+  updateReceiptPayment(receiptId: string, patch: UpdateReceiptPaymentInput): Promise<Receipt | null>;
   getReceiptById(id: string): Promise<Receipt | null>;
   getReceiptByVerifyToken(token: string): Promise<{ receipt: Receipt; business: Business } | null>;
+  findReceiptByCode(receiptCode: string): Promise<{ receipt: Receipt; business: Business } | null>;
   findReceiptByNumber(businessId: string, receiptNumber: string): Promise<Receipt | null>;
   listReceiptsByBusiness(businessId: string, limit?: number): Promise<Receipt[]>;
   listAllReceipts(limit?: number): Promise<Array<Receipt & { businessName: string }>>;

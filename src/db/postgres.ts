@@ -26,6 +26,7 @@ import type {
   DatabaseRepository,
   SalesSummary,
   UpdateBusinessInput,
+  UpdateReceiptPaymentInput,
   UpdateWhatsAppChannelInput,
 } from './repository.js';
 
@@ -91,6 +92,9 @@ export class PostgresRepository implements DatabaseRepository {
       nextReceiptSeq: Number(row.next_receipt_seq),
       footerNote: String(row.footer_note),
       accentColor: String(row.accent_color),
+      bankName: String(row.bank_name ?? ''),
+      accountNumber: String(row.account_number ?? ''),
+      accountName: String(row.account_name ?? ''),
       plan: String(row.plan) as PlanTier,
       customMonthlyLimit: row.custom_monthly_limit == null ? null : Number(row.custom_monthly_limit),
       showWatermarkOverride:
@@ -302,6 +306,9 @@ export class PostgresRepository implements DatabaseRepository {
     if (patch.receiptPrefix !== undefined) push('receipt_prefix', patch.receiptPrefix.toUpperCase());
     if (patch.footerNote !== undefined) push('footer_note', patch.footerNote);
     if (patch.accentColor !== undefined) push('accent_color', patch.accentColor);
+    if (patch.bankName !== undefined) push('bank_name', patch.bankName);
+    if (patch.accountNumber !== undefined) push('account_number', patch.accountNumber);
+    if (patch.accountName !== undefined) push('account_name', patch.accountName);
     if (patch.plan !== undefined) push('plan', patch.plan);
     if (patch.customMonthlyLimit !== undefined) push('custom_monthly_limit', patch.customMonthlyLimit);
     if (patch.showWatermarkOverride !== undefined) push('show_watermark_override', patch.showWatermarkOverride);
@@ -485,6 +492,24 @@ export class PostgresRepository implements DatabaseRepository {
     await this.pool.query('UPDATE receipts SET image_path = $1 WHERE id = $2', [imagePath, receiptId]);
   }
 
+  async updateReceiptPayment(
+    receiptId: string,
+    patch: UpdateReceiptPaymentInput
+  ): Promise<Receipt | null> {
+    const sets = ['amount_paid = $1', 'balance_due = $2', 'payment_status = $3'];
+    const params: unknown[] = [patch.amountPaid, patch.balanceDue, patch.paymentStatus];
+    if (patch.paymentMethod !== undefined) {
+      params.push(patch.paymentMethod);
+      sets.push(`payment_method = $${params.length}`);
+    }
+    params.push(receiptId);
+    const res = await this.pool.query(
+      `UPDATE receipts SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
+      params
+    );
+    return res.rows[0] ? this.mapReceipt(res.rows[0]) : null;
+  }
+
   async getReceiptById(id: string): Promise<Receipt | null> {
     const res = await this.pool.query('SELECT * FROM receipts WHERE id = $1', [id]);
     return res.rows[0] ? this.mapReceipt(res.rows[0]) : null;
@@ -494,6 +519,21 @@ export class PostgresRepository implements DatabaseRepository {
     token: string
   ): Promise<{ receipt: Receipt; business: Business } | null> {
     const res = await this.pool.query('SELECT * FROM receipts WHERE verify_token = $1', [token]);
+    if (!res.rows[0]) return null;
+    const receipt = this.mapReceipt(res.rows[0]);
+    const business = await this.getBusinessById(receipt.businessId);
+    if (!business) return null;
+    return { receipt, business };
+  }
+
+  async findReceiptByCode(
+    receiptCode: string
+  ): Promise<{ receipt: Receipt; business: Business } | null> {
+    const normalized = receiptCode.trim().toUpperCase();
+    const res = await this.pool.query(
+      'SELECT * FROM receipts WHERE UPPER(receipt_number) = $1 ORDER BY created_at DESC LIMIT 1',
+      [normalized]
+    );
     if (!res.rows[0]) return null;
     const receipt = this.mapReceipt(res.rows[0]);
     const business = await this.getBusinessById(receipt.businessId);

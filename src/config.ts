@@ -10,7 +10,11 @@ const parseIntEnv = (value: string | undefined, fallback: number): number => {
 
 export const config = {
   port: parseIntEnv(process.env.PORT, 3000),
-  publicBaseUrl: (process.env.PUBLIC_BASE_URL || 'http://localhost:3000').replace(/\/+$/, ''),
+  publicBaseUrl: (
+    process.env.APP_BASE_URL ||
+    process.env.PUBLIC_BASE_URL ||
+    'http://localhost:3000'
+  ).replace(/\/+$/, ''),
   platformName: process.env.PLATFORM_NAME || 'SlipBot',
   platformTagline: process.env.PLATFORM_TAGLINE || 'Instant WhatsApp Receipts',
 

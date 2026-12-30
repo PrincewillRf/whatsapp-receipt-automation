@@ -8,6 +8,13 @@ import {
   updateWhatsAppChannelRecord,
 } from '../channels/whatsappChannels.js';
 import {
+  getPublicVerifyUrl,
+  maskCustomerName,
+  parseBankDetailsInput,
+  renderNotFoundHtml,
+  renderVerificationHtml,
+} from '../commerce/index.js';
+import {
   getPricingConfig,
   updateAppSettings,
 } from '../config/settings.js';
@@ -252,8 +259,10 @@ async function run() {
   r = await send(owner, 'OK');
   assert.match(r[0].text || '', /Footer Note/i);
   r = await send(owner, 'No refunds after 48 hrs. Thank you!');
+  assert.match(r[0].text || '', /Bank/i);
+  r = await send(owner, 'SKIP');
   assert.match(r[0].text || '', /ready/i);
-  console.log('✓ Onboarding flow completed (defaults to ₦ NGN)');
+  console.log('✓ Onboarding flow completed (defaults to ₦ NGN + optional bank step)');
 
   // Free plan receipt (with watermark!)
   r = await send(
@@ -426,6 +435,77 @@ async function run() {
   assert.ok(r[0].imageBuffer && r[0].imageBuffer.length > 10000);
   fs.writeFileSync(path.join(tmpDir, 'sample-part-payment.png'), r[0].imageBuffer!);
   console.log(`✓ Part-payment receipt saved & rendered (${Math.round(r[0].imageBuffer!.length / 1024)} KB)`);
+
+  // 3. Phase 3 Commerce: SET BANK, INVOICE -> PAID <CODE>, WAYBILL, and /v/:receiptCode
+  assert.equal(parseBankDetailsInput('GTBank | 12345 | Ada Kicks').ok, false);
+  assert.equal(parseBankDetailsInput('GTBank | 0123456789 | Ada Kicks').ok, true);
+
+  r = await send(migratedOwner, 'SET BANK GTBank | 12345 | Ada Kicks');
+  assert.match(r[0].text || '', /10 digits/i);
+
+  r = await send(migratedOwner, 'SET BANK GTBank | 0123456789 | Ada Kicks Lagos');
+  assert.match(r[0].text || '', /Bank details saved/i);
+  assert.match(r[0].text || '', /0123456789/);
+  biz = (await db.getBusinessById(biz.id))!;
+  assert.equal(biz.bankName, 'GTBank');
+  assert.equal(biz.accountNumber, '0123456789');
+  assert.equal(biz.accountName, 'Ada Kicks Lagos');
+  console.log('✓ SET BANK validation and SQLite persistence work');
+
+  // INVOICE generates UNPAID INVOICE PNG with bank details + auto-waybill snippet
+  r = await send(migratedOwner, 'INVOICE Ada Obi 2x Sneakers 25k each, delivery 3k');
+  assert.equal(r.length, 2); // [image, auto-waybill text]
+  assert.equal(r[0].type, 'image');
+  assert.equal(r[0].receipt?.paymentStatus, 'UNPAID');
+  assert.equal(r[0].receipt?.amountPaid, 0);
+  assert.equal(r[0].receipt?.balanceDue, 53000);
+  const invCode: string = r[0].receipt!.receiptNumber;
+  assert.equal(r[0].receipt?.verifyUrl, getPublicVerifyUrl(invCode));
+  assert.match(r[0].caption || '', /UNPAID INVOICE/i);
+  assert.match(r[1].text || '', /📦 DISPATCH WAYBILL/);
+  assert.match(r[1].text || '', /BALANCE DUE: ₦53,000/);
+  fs.writeFileSync(path.join(tmpDir, 'sample-unpaid-invoice.png'), r[0].imageBuffer!);
+  console.log(`✓ INVOICE generated UNPAID PNG (${Math.round(r[0].imageBuffer!.length / 1024)} KB) + auto-waybill`);
+
+  // WAYBILL <CODE> standalone command
+  r = await send(migratedOwner, `WAYBILL ${invCode}`);
+  assert.equal(r[0].type, 'text');
+  assert.match(r[0].text || '', new RegExp(`Ref: ${invCode}`));
+  assert.match(r[0].text || '', /Not provided/);
+  assert.match(r[0].text || '', /BALANCE DUE: ₦53,000/);
+
+  // PAID <CODE> Moniepoint converts UNPAID -> PAID, balance_due = 0, re-renders PNG + PAID IN FULL waybill
+  r = await send(migratedOwner, `PAID ${invCode} Moniepoint`);
+  assert.equal(r.length, 2);
+  assert.equal(r[0].type, 'image');
+  assert.equal(r[0].receipt?.paymentStatus, 'PAID');
+  assert.equal(r[0].receipt?.amountPaid, 53000);
+  assert.equal(r[0].receipt?.balanceDue, 0);
+  assert.match(r[0].caption || '', /Moniepoint/);
+  assert.match(r[1].text || '', /PAID IN FULL/);
+  const settledRow = await db.getReceiptById(r[0].receipt!.id);
+  assert.equal(settledRow?.paymentStatus, 'PAID');
+  assert.equal(settledRow?.balanceDue, 0);
+  assert.equal(settledRow?.paymentMethod, 'Moniepoint');
+  fs.writeFileSync(path.join(tmpDir, 'sample-invoice-settled.png'), r[0].imageBuffer!);
+  console.log(`✓ PAID ${invCode} Moniepoint converted invoice to PAID receipt + updated waybill`);
+
+  // Public QR verification HTML (/v/:receiptCode) & privacy masking
+  assert.equal(maskCustomerName('Ada Obi'), 'Ada O***');
+  assert.equal(maskCustomerName('Chidi Eze'), 'Chidi E***');
+  assert.equal(maskCustomerName('Tunde'), 'T***');
+  const foundByCode = await db.findReceiptByCode(invCode.toLowerCase());
+  assert.ok(foundByCode);
+  const verifyHtml = renderVerificationHtml(foundByCode.receipt, foundByCode.business);
+  assert.match(verifyHtml, /Verified Authentic Receipt/);
+  assert.match(verifyHtml, /Ada O\*\*\*/);
+  assert.match(verifyHtml, new RegExp(invCode));
+  assert.match(verifyHtml, /Moniepoint/);
+  assert.match(verifyHtml, /PAID/);
+  const notFoundHtml = renderNotFoundHtml('NOPE-9999');
+  assert.match(notFoundHtml, /Receipt Not Found/);
+  assert.match(notFoundHtml, /NOPE-9999/);
+  console.log('✓ Public QR verification HTML (/v/:receiptCode) & masking verified');
 
   // Custom currency override (GBP £)
   await db.updateBusiness(biz.id, {

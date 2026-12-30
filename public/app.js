@@ -3,6 +3,7 @@ const state = {
   accounts: [],
   currencies: [],
   adminData: null,
+  lastReceiptCode: '',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -246,9 +247,23 @@ function renderMessageBubble(m) {
     view.className = 'bubble-link';
     view.textContent = 'Zoom Preview';
     view.addEventListener('click', () =>
-      openLightbox(m.mediaUrl, m.receiptNumber || 'Receipt PNG')
+      openLightbox(
+        m.mediaUrl,
+        m.receiptNumber || 'Receipt PNG',
+        m.receiptNumber ? `/v/${encodeURIComponent(m.receiptNumber)}` : ''
+      )
     );
     actions.appendChild(view);
+
+    if (m.receiptNumber) {
+      const verify = document.createElement('a');
+      verify.href = `/v/${encodeURIComponent(m.receiptNumber)}`;
+      verify.target = '_blank';
+      verify.rel = 'noopener';
+      verify.className = 'bubble-link';
+      verify.textContent = 'Verify QR';
+      actions.appendChild(verify);
+    }
 
     bubble.appendChild(actions);
   }
@@ -262,12 +277,28 @@ function renderMessageBubble(m) {
   return row;
 }
 
+function setLastReceiptCode(code) {
+  state.lastReceiptCode = code || '';
+  const paidBtn = $('chip-paid-code');
+  const waybillBtn = $('chip-waybill');
+  const verifyBtn = $('chip-verify-v');
+  if (paidBtn) paidBtn.textContent = code ? `PAID ${code}` : 'PAID';
+  if (waybillBtn) waybillBtn.textContent = code ? `WAYBILL ${code}` : 'WAYBILL';
+  if (verifyBtn) verifyBtn.textContent = code ? `Open /v/${code}` : 'Verify /v/';
+}
+
 async function loadMessages(phone) {
   const data = await api(`/api/sim/messages?phone=${encodeURIComponent(phone)}`);
   updateChatHeader(data.business, data.phone);
 
   const container = $('chat-messages');
   container.innerHTML = '';
+
+  let latestCode = '';
+  for (const m of data.messages || []) {
+    if (m.receiptNumber) latestCode = m.receiptNumber;
+  }
+  setLastReceiptCode(latestCode);
 
   if (!data.messages || data.messages.length === 0) {
     container.innerHTML = `
@@ -323,6 +354,9 @@ async function sendMessage({ text, imageBase64, imageMimeType }) {
 
     typing.remove();
     for (const r of res.replies || []) {
+      if (r.receipt?.receiptNumber) {
+        setLastReceiptCode(r.receipt.receiptNumber);
+      }
       container.appendChild(
         renderMessageBubble({
           direction: 'out',
@@ -658,6 +692,31 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   document.querySelectorAll('.chip').forEach((chip) => {
     chip.addEventListener('click', () => {
+      const action = chip.dataset.action;
+      if (action === 'paid-last') {
+        if (!state.lastReceiptCode) {
+          toast('Generate an INVOICE or receipt first.');
+          return;
+        }
+        sendMessage({ text: `PAID ${state.lastReceiptCode} Moniepoint` });
+        return;
+      }
+      if (action === 'waybill-last') {
+        if (!state.lastReceiptCode) {
+          toast('Generate a receipt or invoice first.');
+          return;
+        }
+        sendMessage({ text: `WAYBILL ${state.lastReceiptCode}` });
+        return;
+      }
+      if (action === 'verify-last') {
+        if (!state.lastReceiptCode) {
+          toast('Generate a receipt or invoice first.');
+          return;
+        }
+        window.open(`/v/${encodeURIComponent(state.lastReceiptCode)}`, '_blank', 'noopener');
+        return;
+      }
       sendMessage({ text: chip.dataset.text });
     });
   });

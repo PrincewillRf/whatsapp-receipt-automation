@@ -4,9 +4,24 @@ import {
   getBusinessQuotaSnapshot,
 } from '../billing/wallet.js';
 import { resolveWhatsAppChannel } from '../channels/whatsappChannels.js';
+import {
+  formatBankDetails,
+  formatWaybillSummary,
+  getPublicVerifyUrl,
+  hasBankAccount,
+  hasLogisticsLineItem,
+  parseBankDetailsInput,
+} from '../commerce/index.js';
 import { config } from '../config.js';
 import { getPricingConfig } from '../config/settings.js';
 import type { DatabaseRepository } from '../db/repository.js';
+import { detectPaymentMethod } from '../parser/extractors.js';
+import {
+  computePaymentBreakdown,
+  looksLikeSaleMessage,
+  parseSaleMessage,
+  UNPARSEABLE_SALE_HINT,
+} from '../parser/index.js';
 import type {
   Business,
   BusinessQuota,
@@ -18,12 +33,6 @@ import type {
 import { formatMoney, resolveCurrencyInput } from '../utils/currency.js';
 import { formatDisplayPhone, normalizePhone } from '../utils/phone.js';
 import { createBillingCheckout } from './billing.js';
-import {
-  computePaymentBreakdown,
-  looksLikeSaleMessage,
-  parseSaleMessage,
-  UNPARSEABLE_SALE_HINT,
-} from '../parser/index.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
 import { sendModeBTemplateReceipt } from './whatsapp.js';
@@ -74,12 +83,16 @@ function formatHelpMessage(business: Business, quota: BusinessQuota, isOwner: bo
     `📌 *Quick commands:*`,
     `• *TODAY* / *SUMMARY* — Today's sales total`,
     `• *WEEK* / *MONTH* — Period sales summary`,
+    `• *INVOICE <sale>* — Create an unpaid invoice with your bank details`,
+    `• *PAID ${business.receiptPrefix}-0001 [Channel]* — Mark invoice paid & re-send PNG`,
+    `• *WAYBILL ${business.receiptPrefix}-0001* — Copy-paste dispatch rider summary`,
     `• *FIND ${business.receiptPrefix}-0001* — Re-send any past receipt`,
     `• *PLAN* — View quota, credits & watermark status`,
   ];
 
   if (isOwner) {
     lines.push(
+      `• *SET BANK Bank | 0123456789 | Account Name* — Save bank details`,
       `• *UPDATE LOGO* — Change your receipt logo`,
       `• *UPDATE NAME New Name* — Rename business`,
       `• *UPDATE ADDRESS ...* — Update address / phone`,
@@ -107,19 +120,29 @@ function buildReceiptCaption(
   }
 ): string {
   const totalStr = formatMoney(receipt.total, receipt.currencySymbol, receipt.currencyCode);
-  const verifyUrl = `${config.publicBaseUrl}/verify/${receipt.verifyToken}`;
+  const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
+  const isUnpaid = receipt.paymentStatus === 'UNPAID';
   const statusTag =
     receipt.paymentStatus === 'PART_PAID'
       ? ` · PART PAYMENT (Paid: ${formatMoney(receipt.amountPaid, receipt.currencySymbol, receipt.currencyCode)}, Bal: ${formatMoney(receipt.balanceDue, receipt.currencySymbol, receipt.currencyCode)})`
-      : receipt.paymentStatus === 'UNPAID'
-      ? ` · UNPAID (Due: ${formatMoney(receipt.balanceDue, receipt.currencySymbol, receipt.currencyCode)})`
+      : isUnpaid
+      ? ` · UNPAID INVOICE (Due: ${formatMoney(receipt.balanceDue, receipt.currencySymbol, receipt.currencyCode)})`
       : '';
+  const icon = isUnpaid ? '🧾' : '✅';
+  const docLabel = isUnpaid ? 'Invoice' : 'Receipt';
   const lines = [
-    `✅ *${receipt.receiptNumber}* issued for *${receipt.customerName}* — *${totalStr}* (${receipt.paymentMethod})${statusTag}`,
+    `${icon} *${receipt.receiptNumber}* ${docLabel} for *${receipt.customerName}* — *${totalStr}* (${receipt.paymentMethod})${statusTag}`,
     `Verify: ${verifyUrl}`,
   ];
 
-  if (options?.customerDeliveryDetail) {
+  if (isUnpaid) {
+    lines.push(
+      `👉 When payment arrives, reply *PAID ${receipt.receiptNumber}* (or *PAID ${receipt.receiptNumber} Moniepoint*) to issue the official PAID receipt.`
+    );
+    if (!hasBankAccount(business)) {
+      lines.push(`💡 Tip: Save bank details with *SET BANK Bank | 0123456789 | Account Name*`);
+    }
+  } else if (options?.customerDeliveryDetail) {
     lines.push(`📨 ${options.customerDeliveryDetail}`);
   } else {
     lines.push(`↪️ Forward this PNG receipt straight to your customer.`);
@@ -153,7 +176,8 @@ async function generateAndDeliverReceipt(
   business: Business,
   sale: ParsedSale,
   rawMessage: string,
-  whatsappPhoneNumberId?: string
+  whatsappPhoneNumberId?: string,
+  options?: { forceUnpaid?: boolean }
 ): Promise<OutgoingBotReply[]> {
   const decision = await authorizeAndConsumeReceiptBilling(
     db,
@@ -193,7 +217,9 @@ async function generateAndDeliverReceipt(
   const discount = Math.max(0, sale.discount || 0);
   const deliveryFee = Math.max(0, sale.deliveryFee || 0);
   const total = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
-  const breakdown = computePaymentBreakdown(total, sale);
+  const breakdown = options?.forceUnpaid
+    ? { amountPaid: 0, balanceDue: total, paymentStatus: 'UNPAID' as const }
+    : computePaymentBreakdown(total, sale);
 
   const receipt = await db.createReceipt({
     businessId: activeBusiness.id,
@@ -208,7 +234,7 @@ async function generateAndDeliverReceipt(
     amountPaid: breakdown.amountPaid,
     balanceDue: breakdown.balanceDue,
     paymentStatus: breakdown.paymentStatus,
-    paymentMethod: sale.paymentMethod || 'Transfer',
+    paymentMethod: options?.forceUnpaid ? 'Bank Transfer' : sale.paymentMethod || 'Transfer',
     currencyCode: activeBusiness.currencyCode,
     currencySymbol: activeBusiness.currencySymbol,
     rawMessage,
@@ -221,7 +247,7 @@ async function generateAndDeliverReceipt(
   await db.updateReceiptImagePath(receipt.id, imagePath);
 
   let customerDelivery: OutgoingBotReply['customerDelivery'];
-  if (decision.deliveryMode === 'mode_b' && sale.customerPhone) {
+  if (!options?.forceUnpaid && decision.deliveryMode === 'mode_b' && sale.customerPhone) {
     const channelCreds = await resolveWhatsAppChannel(db, whatsappPhoneNumberId);
     const modeBRes = await sendModeBTemplateReceipt(
       sale.customerPhone,
@@ -240,7 +266,7 @@ async function generateAndDeliverReceipt(
   }
 
   const updatedQuota = await getBusinessQuota(db, activeBusiness);
-  const verifyUrl = `${config.publicBaseUrl}/verify/${receipt.verifyToken}`;
+  const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
   const imageUrl = `${config.publicBaseUrl}/api/receipts/${receipt.id}/image.png`;
   const caption = buildReceiptCaption(activeBusiness, receipt, updatedQuota, {
     customerDeliveryDetail:
@@ -253,7 +279,7 @@ async function generateAndDeliverReceipt(
     billingNotice: decision.notice,
   });
 
-  return [
+  const replies: OutgoingBotReply[] = [
     {
       to: senderPhone,
       type: 'image',
@@ -278,6 +304,13 @@ async function generateAndDeliverReceipt(
       customerDelivery,
     },
   ];
+
+  // Auto-send copy-pasteable dispatch waybill snippet when delivery/waybill item is present
+  if (hasLogisticsLineItem(receipt.items, receipt.deliveryFee)) {
+    replies.push(textReply(senderPhone, formatWaybillSummary(activeBusiness, receipt)));
+  }
+
+  return replies;
 }
 
 async function handleOnboarding(
@@ -432,8 +465,46 @@ async function handleOnboarding(
 
     case 'footer': {
       const footerNote = upper === 'SKIP' || upper === 'NONE' ? '' : text;
-      const updated = await db.updateBusiness(business.id, {
+      await db.updateBusiness(business.id, {
         footerNote,
+        onboardingStep: 'bank',
+      });
+
+      return [
+        textReply(
+          sender,
+          [
+            footerNote ? `Footer saved! ✨` : `No footer note set.`,
+            ``,
+            `*Optional Bank Account (for Unpaid Invoices):* Send your transfer details separated by \`|\`:`,
+            `Example: _GTBank | 0123456789 | ${business.name || 'Ada Kicks Lagos'}_`,
+            `_(Or reply *SKIP* to finish now — you can set it anytime with *SET BANK*)_`,
+          ].join('\n')
+        ),
+      ];
+    }
+
+    case 'bank': {
+      let bankPatch: { bankName?: string; accountNumber?: string; accountName?: string } = {};
+      if (upper !== 'SKIP' && upper !== 'NONE' && text) {
+        const parsedBank = parseBankDetailsInput(text);
+        if (!parsedBank.ok) {
+          return [
+            textReply(
+              sender,
+              `${parsedBank.error}\n\n_(Or reply *SKIP* to finish setup now.)_`
+            ),
+          ];
+        }
+        bankPatch = {
+          bankName: parsedBank.bank.bankName,
+          accountNumber: parsedBank.bank.accountNumber,
+          accountName: parsedBank.bank.accountName,
+        };
+      }
+
+      const updated = await db.updateBusiness(business.id, {
+        ...bankPatch,
         onboardingStep: 'completed',
         pendingAction: { type: 'none' },
       });
@@ -445,6 +516,7 @@ async function handleOnboarding(
             `🎉 *${updated.name} is ready!*`,
             ``,
             `Currency: *${updated.currencyCode} (${updated.currencySymbol.trim()})*`,
+            `Bank: *${hasBankAccount(updated) ? `${updated.bankName} · ${updated.accountNumber}` : 'Not set (run SET BANK anytime)'}*`,
             `Delivery: *Mode A* (PNG sent right back here — tap Forward → Customer)`,
             `Plan: *FREE* (${config.freeMonthlyLimit} receipts/month)`,
             ``,
@@ -762,7 +834,7 @@ export async function handleIncomingBotMessage(
     if (!hydrated) {
       return finalize([textReply(sender, `Could not load receipt ${found.receiptNumber}.`)]);
     }
-    const verifyUrl = `${config.publicBaseUrl}/verify/${found.verifyToken}`;
+    const verifyUrl = getPublicVerifyUrl(found.receiptNumber);
     const imageUrl = `${config.publicBaseUrl}/api/receipts/${found.id}/image.png`;
     return finalize([
       {
@@ -778,6 +850,9 @@ export async function handleIncomingBotMessage(
           verifyUrl,
           imageUrl,
           total: found.total,
+          amountPaid: found.amountPaid,
+          balanceDue: found.balanceDue,
+          paymentStatus: found.paymentStatus,
           currencySymbol: found.currencySymbol,
           currencyCode: found.currencyCode,
           showWatermark: found.showWatermark,
@@ -785,6 +860,153 @@ export async function handleIncomingBotMessage(
         },
       },
     ]);
+  }
+
+  // SET BANK <Bank Name> | <10-digit Account Number> | <Account Name>
+  if (upper === 'BANK' || upper === 'SHOW BANK') {
+    return finalize([textReply(sender, `🏦 *Bank Transfer Details — ${business.name}*\n${formatBankDetails(business)}`)]);
+  }
+
+  const setBankMatch = text.match(/^SET\s+BANK(?:\s+([\s\S]+))?$/i);
+  if (setBankMatch) {
+    if (!isOwner) {
+      return finalize([textReply(sender, `Only the business owner can update bank account details.`)]);
+    }
+    const rawBank = (setBankMatch[1] || '').trim();
+    if (!rawBank) {
+      return finalize([
+        textReply(
+          sender,
+          `Use format: *SET BANK <Bank Name> | <10-digit Account Number> | <Account Name>*\nExample: _SET BANK GTBank | 0123456789 | ${business.name}_`
+        ),
+      ]);
+    }
+    const parsedBank = parseBankDetailsInput(rawBank);
+    if (!parsedBank.ok) {
+      return finalize([textReply(sender, parsedBank.error)]);
+    }
+    const updated = await db.updateBusiness(business.id, {
+      bankName: parsedBank.bank.bankName,
+      accountNumber: parsedBank.bank.accountNumber,
+      accountName: parsedBank.bank.accountName,
+    });
+    return finalize([
+      textReply(
+        sender,
+        [
+          `✅ Bank details saved for *${updated.name}*!`,
+          formatBankDetails(updated),
+          ``,
+          `They will appear automatically on *INVOICE* PNGs.`,
+        ].join('\n')
+      ),
+    ]);
+  }
+
+  // WAYBILL <RECEIPT_CODE>
+  const waybillMatch = text.match(/^WAYBILL\s+([A-Za-z]{2,10}-\d{1,6}|\d{1,6})$/i);
+  if (waybillMatch) {
+    const code = waybillMatch[1].trim();
+    const found = await db.findReceiptByNumber(business.id, code);
+    if (!found) {
+      return finalize([
+        textReply(sender, `❌ No receipt or invoice found matching *${code}* for ${business.name}.`),
+      ]);
+    }
+    return finalize([textReply(sender, formatWaybillSummary(business, found))]);
+  }
+
+  // PAID <RECEIPT_CODE> [optional payment channel]
+  const paidCodeMatch = text.match(/^PAID\s+([A-Za-z]{2,10}-\d{1,6})(?:\s+(?:via\s+)?(.+))?$/i);
+  if (paidCodeMatch) {
+    const code = paidCodeMatch[1].trim();
+    const channelRaw = (paidCodeMatch[2] || '').trim();
+    const found = await db.findReceiptByNumber(business.id, code);
+    if (!found) {
+      return finalize([
+        textReply(sender, `❌ No invoice or receipt found matching *${code}* for ${business.name}.`),
+      ]);
+    }
+
+    const paymentMethod = channelRaw
+      ? detectPaymentMethod(channelRaw).method
+      : found.paymentMethod || 'Transfer';
+
+    const updated = await db.updateReceiptPayment(found.id, {
+      amountPaid: found.total,
+      balanceDue: 0,
+      paymentStatus: 'PAID',
+      paymentMethod,
+    });
+    if (!updated) {
+      return finalize([textReply(sender, `Could not update payment status for *${found.receiptNumber}*.`)]);
+    }
+
+    const pngBuffer = await renderReceiptPng(updated, business);
+    const imagePath = storage.saveReceiptPng(updated.id, pngBuffer);
+    await db.updateReceiptImagePath(updated.id, imagePath);
+
+    const quota = await getBusinessQuota(db, business);
+    const verifyUrl = getPublicVerifyUrl(updated.receiptNumber);
+    const imageUrl = `${config.publicBaseUrl}/api/receipts/${updated.id}/image.png`;
+    const caption = buildReceiptCaption(business, updated, quota);
+
+    const replies: OutgoingBotReply[] = [
+      {
+        to: sender,
+        type: 'image',
+        caption,
+        imageBuffer: pngBuffer,
+        imageMimeType: 'image/png',
+        receipt: {
+          id: updated.id,
+          receiptNumber: updated.receiptNumber,
+          verifyToken: updated.verifyToken,
+          verifyUrl,
+          imageUrl,
+          total: updated.total,
+          amountPaid: updated.amountPaid,
+          balanceDue: updated.balanceDue,
+          paymentStatus: updated.paymentStatus,
+          currencySymbol: updated.currencySymbol,
+          currencyCode: updated.currencyCode,
+          showWatermark: updated.showWatermark,
+          deliveryMode: updated.deliveryMode,
+        },
+      },
+    ];
+    if (hasLogisticsLineItem(updated.items, updated.deliveryFee)) {
+      replies.push(textReply(sender, formatWaybillSummary(business, updated)));
+    }
+    return finalize(replies);
+  }
+
+  // INVOICE <sale details> — generates an UNPAID INVOICE with saved bank details
+  const invoiceMatch = text.match(/^INVOICE\s*[:\-–—]?\s+([\s\S]+)$/i);
+  if (invoiceMatch) {
+    const invoiceBody = invoiceMatch[1].trim();
+    const parsedInvoice = await parseSaleMessage(invoiceBody);
+    if (parsedInvoice.items.length === 0) {
+      return finalize([
+        textReply(
+          sender,
+          [
+            `Couldn't read that invoice — please include item names and prices.`,
+            `Example: INVOICE Ada Obi 2x Sneakers 25k each, delivery 3k`,
+          ].join('\n')
+        ),
+      ]);
+    }
+    const replies = await generateAndDeliverReceipt(
+      db,
+      sender,
+      business,
+      parsedInvoice,
+      text,
+      msg.whatsappPhoneNumberId,
+      { forceUnpaid: true }
+    );
+    return finalize(replies);
   }
 
   // STAFF MANAGEMENT

@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS businesses (
   next_receipt_seq INTEGER NOT NULL DEFAULT 1,
   footer_note TEXT NOT NULL DEFAULT '',
   accent_color TEXT NOT NULL DEFAULT '#0F766E',
+  bank_name TEXT NOT NULL DEFAULT '',
+  account_number TEXT NOT NULL DEFAULT '',
+  account_name TEXT NOT NULL DEFAULT '',
   plan TEXT NOT NULL DEFAULT 'free',
   custom_monthly_limit INTEGER,
   show_watermark_override BOOLEAN,
@@ -28,6 +31,9 @@ CREATE TABLE IF NOT EXISTS businesses (
 );
 
 -- Safe idempotent upgrades for existing deployments
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS bank_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_number TEXT NOT NULL DEFAULT '';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS receipt_credits_balance INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS mode_b_credits_balance INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS mode_b_used_this_month INTEGER NOT NULL DEFAULT 0;

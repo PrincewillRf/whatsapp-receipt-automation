@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import satori from 'satori';
+import { getPublicVerifyUrl, hasBankAccount } from '../commerce/index.js';
 import { config } from '../config.js';
 import type { Business, Receipt } from '../types.js';
 import { formatMoney } from '../utils/currency.js';
@@ -110,7 +111,7 @@ export async function renderReceiptPng(
     ? business.accentColor
     : '#0F766E';
   const accentSoft = hexToTint(accent, 0.1);
-  const verifyUrl = `${config.publicBaseUrl}/verify/${receipt.verifyToken}`;
+  const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
 
   // Generate crisp inline SVG QR code data URI
   const qrDataUri = await QRCode.toDataURL(verifyUrl, {
@@ -422,7 +423,7 @@ export async function renderReceiptPng(
                     const status = receipt.paymentStatus || 'PAID';
                     const isPartPaid = status === 'PART_PAID';
                     const isUnpaid = status === 'UNPAID';
-                    const label = isPartPaid ? 'PART PAYMENT' : isUnpaid ? 'UNPAID' : 'PAID';
+                    const label = isPartPaid ? 'PART PAYMENT' : isUnpaid ? 'UNPAID INVOICE' : 'PAID';
                     const color = isPartPaid ? '#B45309' : isUnpaid ? '#B91C1C' : '#059669';
                     const borderColor = isPartPaid ? '#D97706' : isUnpaid ? '#DC2626' : '#059669';
                     const bg = isPartPaid
@@ -437,7 +438,7 @@ export async function renderReceiptPng(
                         flexDirection: 'column',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        padding: isPartPaid ? '8px 16px' : '8px 18px',
+                        padding: isPartPaid || isUnpaid ? '8px 14px' : '8px 18px',
                         borderRadius: '10px',
                         border: `3px solid ${borderColor}`,
                         backgroundColor: bg,
@@ -447,10 +448,10 @@ export async function renderReceiptPng(
                         el(
                           'span',
                           {
-                            fontSize: isPartPaid ? '18px' : '22px',
+                            fontSize: isPartPaid || isUnpaid ? '17px' : '22px',
                             fontWeight: 700,
                             color,
-                            letterSpacing: isPartPaid ? '0.08em' : '0.12em',
+                            letterSpacing: isPartPaid || isUnpaid ? '0.07em' : '0.12em',
                             whiteSpace: 'nowrap',
                           },
                           label
@@ -783,6 +784,75 @@ export async function renderReceiptPng(
                 ]
               ),
 
+              // Vendor Bank Transfer Details (shown on UNPAID invoices & PART_PAID balances)
+              ...((receipt.paymentStatus === 'UNPAID' || receipt.paymentStatus === 'PART_PAID') &&
+              hasBankAccount(business)
+                ? [
+                    el(
+                      'div',
+                      {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        marginTop: '20px',
+                        padding: '16px 20px',
+                        borderRadius: '14px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #CBD5E1',
+                      },
+                      [
+                        el(
+                          'span',
+                          {
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            color: '#334155',
+                            letterSpacing: '0.08em',
+                            marginBottom: '6px',
+                          },
+                          'BANK TRANSFER DETAILS'
+                        ),
+                        el(
+                          'div',
+                          {
+                            display: 'flex',
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                          },
+                          [
+                            el(
+                              'div',
+                              { display: 'flex', flexDirection: 'column' },
+                              [
+                                el(
+                                  'span',
+                                  { fontSize: '16px', fontWeight: 700, color: '#0F172A' },
+                                  business.bankName
+                                ),
+                                el(
+                                  'span',
+                                  { fontSize: '15px', color: '#475569', marginTop: '2px' },
+                                  business.accountName
+                                ),
+                              ]
+                            ),
+                            el(
+                              'span',
+                              {
+                                fontSize: '24px',
+                                fontWeight: 700,
+                                color: accent,
+                                letterSpacing: '0.06em',
+                              },
+                              business.accountNumber
+                            ),
+                          ]
+                        ),
+                      ]
+                    ),
+                  ]
+                : []),
+
               // Footer + QR Code Verification Block
               el(
                 'div',
@@ -822,7 +892,7 @@ export async function renderReceiptPng(
                           color: '#64748B',
                           marginTop: '8px',
                         },
-                        `Scan QR to verify authenticity • Ref ${receipt.verifyToken.slice(0, 8).toUpperCase()}`
+                        `Scan QR to verify authenticity • Ref ${receipt.receiptNumber}`
                       ),
                     ]
                   ),

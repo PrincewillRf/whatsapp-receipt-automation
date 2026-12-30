@@ -27,6 +27,7 @@ import type {
   DatabaseRepository,
   SalesSummary,
   UpdateBusinessInput,
+  UpdateReceiptPaymentInput,
   UpdateWhatsAppChannelInput,
 } from './repository.js';
 
@@ -76,6 +77,9 @@ export class SqliteRepository implements DatabaseRepository {
         next_receipt_seq INTEGER NOT NULL DEFAULT 1,
         footer_note TEXT NOT NULL DEFAULT '',
         accent_color TEXT NOT NULL DEFAULT '#0F766E',
+        bank_name TEXT NOT NULL DEFAULT '',
+        account_number TEXT NOT NULL DEFAULT '',
+        account_name TEXT NOT NULL DEFAULT '',
         plan TEXT NOT NULL DEFAULT 'free',
         custom_monthly_limit INTEGER,
         show_watermark_override INTEGER,
@@ -187,6 +191,9 @@ export class SqliteRepository implements DatabaseRepository {
     this.ensureColumn('payments', 'receipt_credits', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('payments', 'mode_b_credits', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('payments', 'metadata_json', "TEXT NOT NULL DEFAULT '{}'");
+    this.ensureColumn('businesses', 'bank_name', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('businesses', 'account_number', "TEXT NOT NULL DEFAULT ''");
+    this.ensureColumn('businesses', 'account_name', "TEXT NOT NULL DEFAULT ''");
     this.ensureColumn('receipts', 'amount_paid', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('receipts', 'balance_due', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('receipts', 'payment_status', "TEXT NOT NULL DEFAULT 'PAID'");
@@ -226,6 +233,9 @@ export class SqliteRepository implements DatabaseRepository {
       nextReceiptSeq: Number(row.next_receipt_seq),
       footerNote: String(row.footer_note),
       accentColor: String(row.accent_color),
+      bankName: String(row.bank_name ?? ''),
+      accountNumber: String(row.account_number ?? ''),
+      accountName: String(row.account_name ?? ''),
       plan: String(row.plan) as PlanTier,
       customMonthlyLimit: row.custom_monthly_limit == null ? null : Number(row.custom_monthly_limit),
       showWatermarkOverride:
@@ -474,6 +484,18 @@ export class SqliteRepository implements DatabaseRepository {
       sets.push('accent_color = ?');
       values.push(patch.accentColor);
     }
+    if (patch.bankName !== undefined) {
+      sets.push('bank_name = ?');
+      values.push(patch.bankName);
+    }
+    if (patch.accountNumber !== undefined) {
+      sets.push('account_number = ?');
+      values.push(patch.accountNumber);
+    }
+    if (patch.accountName !== undefined) {
+      sets.push('account_name = ?');
+      values.push(patch.accountName);
+    }
     if (patch.plan !== undefined) {
       sets.push('plan = ?');
       values.push(patch.plan);
@@ -675,6 +697,21 @@ export class SqliteRepository implements DatabaseRepository {
     this.db.prepare('UPDATE receipts SET image_path = ? WHERE id = ?').run(imagePath, receiptId);
   }
 
+  async updateReceiptPayment(
+    receiptId: string,
+    patch: UpdateReceiptPaymentInput
+  ): Promise<Receipt | null> {
+    const sets = ['amount_paid = ?', 'balance_due = ?', 'payment_status = ?'];
+    const params: Array<string | number> = [patch.amountPaid, patch.balanceDue, patch.paymentStatus];
+    if (patch.paymentMethod !== undefined) {
+      sets.push('payment_method = ?');
+      params.push(patch.paymentMethod);
+    }
+    params.push(receiptId);
+    this.db.prepare(`UPDATE receipts SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    return this.getReceiptById(receiptId);
+  }
+
   async getReceiptById(id: string): Promise<Receipt | null> {
     const row = this.db.prepare('SELECT * FROM receipts WHERE id = ?').get(id) as
       | Record<string, unknown>
@@ -688,6 +725,20 @@ export class SqliteRepository implements DatabaseRepository {
     const row = this.db.prepare('SELECT * FROM receipts WHERE verify_token = ?').get(token) as
       | Record<string, unknown>
       | undefined;
+    if (!row) return null;
+    const receipt = this.mapReceipt(row);
+    const business = await this.getBusinessById(receipt.businessId);
+    if (!business) return null;
+    return { receipt, business };
+  }
+
+  async findReceiptByCode(
+    receiptCode: string
+  ): Promise<{ receipt: Receipt; business: Business } | null> {
+    const normalized = receiptCode.trim().toUpperCase();
+    const row = this.db
+      .prepare('SELECT * FROM receipts WHERE UPPER(receipt_number) = ? ORDER BY created_at DESC LIMIT 1')
+      .get(normalized) as Record<string, unknown> | undefined;
     if (!row) return null;
     const receipt = this.mapReceipt(row);
     const business = await this.getBusinessById(receipt.businessId);

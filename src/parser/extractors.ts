@@ -315,8 +315,19 @@ export function extractCustomerName(text: string): { customerName: string; strip
   );
   if (prefixMatch && !/\d/.test(prefixMatch[1])) {
     const name = titleCase(prefixMatch[1]);
-    if (!/^(paid|sold|order|sale|receipt|total|payment|items?|deposit|balance|bal|delivery|waybill)$/i.test(name)) {
+    if (!/^(paid|sold|order|sale|receipt|total|payment|items?|deposit|balance|bal|delivery|waybill|invoice)$/i.test(name)) {
       return { customerName: name, stripped: prefixMatch[2] };
+    }
+  }
+
+  // Pattern 4: "Ada Obi 2x Sneakers 25k each" (name directly before qty marker, no dash/verb)
+  const nameQtyMatch = text.match(
+    /^([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,2})\s+(\d+(?:\.\d+)?\s*(?:x|×|pcs?|pieces?|pairs?|packs?|units?|bottles?|boxes?)\b[\s\S]+)$/i
+  );
+  if (nameQtyMatch) {
+    const name = titleCase(nameQtyMatch[1]);
+    if (!/^(i|we|someone|customer|client|sale|order|invoice|items?|paid|sold|abeg)$/i.test(name)) {
+      return { customerName: name, stripped: nameQtyMatch[2] };
     }
   }
 
