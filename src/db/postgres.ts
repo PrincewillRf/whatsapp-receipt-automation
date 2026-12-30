@@ -74,10 +74,16 @@ export class PostgresRepository implements DatabaseRepository {
 
   private mapBusiness(row: Record<string, unknown>): Business {
     const rawPending = row.pending_action_json;
-    const pendingAction: PendingAction =
-      rawPending && typeof rawPending === 'object'
-        ? (rawPending as PendingAction)
-        : JSON.parse(String(rawPending || '{"type":"none"}'));
+    let pendingAction: PendingAction = { type: 'none' };
+    if (rawPending && typeof rawPending === 'object') {
+      pendingAction = rawPending as PendingAction;
+    } else {
+      try {
+        pendingAction = JSON.parse(String(rawPending || '{"type":"none"}')) as PendingAction;
+      } catch {
+        pendingAction = { type: 'none' };
+      }
+    }
 
     return {
       id: String(row.id),
@@ -128,9 +134,16 @@ export class PostgresRepository implements DatabaseRepository {
 
   private mapReceipt(row: Record<string, unknown>): Receipt {
     const rawItems = row.items_json;
-    const items: ReceiptItem[] = Array.isArray(rawItems)
-      ? (rawItems as ReceiptItem[])
-      : JSON.parse(String(rawItems || '[]'));
+    let items: ReceiptItem[] = [];
+    if (Array.isArray(rawItems)) {
+      items = rawItems as ReceiptItem[];
+    } else {
+      try {
+        items = JSON.parse(String(rawItems || '[]')) as ReceiptItem[];
+      } catch {
+        items = [];
+      }
+    }
 
     const total = Number(row.total);
     const rawStatus = String(row.payment_status || 'PAID') as PaymentStatus;
@@ -622,10 +635,11 @@ export class PostgresRepository implements DatabaseRepository {
 
     for (const r of receipts) {
       totalAmount += r.total;
-      const m = methodMap.get(r.paymentMethod) ?? { method: r.paymentMethod, count: 0, total: 0 };
+      const methodKey = r.paymentMethod || 'Transfer';
+      const m = methodMap.get(methodKey) ?? { method: methodKey, count: 0, total: 0 };
       m.count += 1;
       m.total += r.total;
-      methodMap.set(r.paymentMethod, m);
+      methodMap.set(methodKey, m);
 
       for (const item of r.items) {
         const key = item.name.trim().toLowerCase();
@@ -838,6 +852,12 @@ export class PostgresRepository implements DatabaseRepository {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      const existing = await client.query('SELECT * FROM whatsapp_channels WHERE id = $1 FOR UPDATE', [
+        id,
+      ]);
+      if (!existing.rows[0]) {
+        throw new Error(`WhatsApp channel not found: ${id}`);
+      }
       if (patch.isDefault === true) {
         await client.query('UPDATE whatsapp_channels SET is_default = FALSE');
       }
@@ -855,10 +875,8 @@ export class PostgresRepository implements DatabaseRepository {
       if (patch.isDefault !== undefined) push('is_default', patch.isDefault);
 
       if (sets.length === 0) {
-        const res = await client.query('SELECT * FROM whatsapp_channels WHERE id = $1', [id]);
         await client.query('COMMIT');
-        if (!res.rows[0]) throw new Error(`WhatsApp channel not found: ${id}`);
-        return this.mapChannel(res.rows[0]);
+        return this.mapChannel(existing.rows[0]);
       }
 
       values.push(id);
@@ -866,8 +884,8 @@ export class PostgresRepository implements DatabaseRepository {
         `UPDATE whatsapp_channels SET ${sets.join(', ')} WHERE id = $${values.length} RETURNING *`,
         values
       );
-      await client.query('COMMIT');
       if (!res.rows[0]) throw new Error(`WhatsApp channel not found: ${id}`);
+      await client.query('COMMIT');
       return this.mapChannel(res.rows[0]);
     } catch (err) {
       await client.query('ROLLBACK');

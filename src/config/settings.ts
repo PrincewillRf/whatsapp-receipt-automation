@@ -300,23 +300,42 @@ export async function updateAppSettings(
     'payg_custom_template_credit_cost',
   ]);
 
-  for (const [key, rawValue] of Object.entries(updates)) {
-    const strVal = String(rawValue).trim();
+  // Validate all entries before persisting so partial invalid payloads never mutate state
+  const validated: Array<{ key: string; value: string; description: string }> = [];
+  for (const [rawKey, rawValue] of Object.entries(updates)) {
+    const key = rawKey.trim();
+    if (!key) {
+      throw new Error('Setting key cannot be empty.');
+    }
+    if (key.length > 100) {
+      throw new Error(`Setting key "${key}" is too long (max 100 characters).`);
+    }
+    const strVal = String(rawValue ?? '').trim();
     if (positivePriceKeys.has(key)) {
-      const n = Number(strVal);
-      if (!Number.isInteger(n) || n <= 0) {
+      if (!/^\d+$/.test(strVal)) {
         throw new Error(`${key} must be a positive whole number.`);
       }
-      await db.upsertAppSetting(key, String(n), DESCRIPTION_MAP[key] ?? '');
-    } else if (nonNegativeIntKeys.has(key)) {
       const n = Number(strVal);
-      if (!Number.isInteger(n) || n < 0) {
+      if (!Number.isSafeInteger(n) || n <= 0) {
+        throw new Error(`${key} must be a positive whole number.`);
+      }
+      validated.push({ key, value: String(n), description: DESCRIPTION_MAP[key] ?? '' });
+    } else if (nonNegativeIntKeys.has(key)) {
+      if (!/^\d+$/.test(strVal)) {
         throw new Error(`${key} must be a non-negative whole number.`);
       }
-      await db.upsertAppSetting(key, String(n), DESCRIPTION_MAP[key] ?? '');
+      const n = Number(strVal);
+      if (!Number.isSafeInteger(n) || n < 0) {
+        throw new Error(`${key} must be a non-negative whole number.`);
+      }
+      validated.push({ key, value: String(n), description: DESCRIPTION_MAP[key] ?? '' });
     } else {
-      await db.upsertAppSetting(key, strVal, DESCRIPTION_MAP[key] ?? '');
+      validated.push({ key, value: strVal, description: DESCRIPTION_MAP[key] ?? '' });
     }
+  }
+
+  for (const entry of validated) {
+    await db.upsertAppSetting(entry.key, entry.value, entry.description);
   }
 
   invalidateSettingsCache(db);

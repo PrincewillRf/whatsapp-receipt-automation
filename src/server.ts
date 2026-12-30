@@ -51,6 +51,27 @@ async function start(): Promise<void> {
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 
+  app.use(
+    (
+      err: Error & { status?: number; type?: string },
+      req: Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      if (res.headersSent) return;
+      if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+        res.status(400).json({ error: 'Invalid JSON request body' });
+        return;
+      }
+      if (err.type === 'entity.too.large') {
+        res.status(413).json({ error: 'Request payload too large' });
+        return;
+      }
+      console.error(`[server] Unhandled error on ${req.method} ${req.originalUrl}:`, err);
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  );
+
   app.listen(config.port, '0.0.0.0', () => {
     console.log('');
     console.log(`  ╔══════════════════════════════════════════════════════╗`);

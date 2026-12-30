@@ -470,7 +470,7 @@ export class SqliteRepository implements DatabaseRepository {
         input.name ?? '',
         input.displayPhone ?? '',
         input.address ?? '',
-        input.currencyCode,
+        input.currencyCode.toUpperCase(),
         input.currencySymbol,
         (input.receiptPrefix ?? 'RCP').toUpperCase(),
         input.footerNote ?? '',
@@ -1110,6 +1110,10 @@ export class SqliteRepository implements DatabaseRepository {
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const target = await this.getWhatsAppChannelById(id);
+      if (!target) {
+        throw new Error(`WhatsApp channel not found: ${id}`);
+      }
       if (patch.isDefault === true) {
         this.db.prepare('UPDATE whatsapp_channels SET is_default = 0').run();
       }
@@ -1133,7 +1137,6 @@ export class SqliteRepository implements DatabaseRepository {
     try {
       const target = await this.getWhatsAppChannelById(id);
       if (!target) {
-        this.db.exec('ROLLBACK');
         throw new Error(`WhatsApp channel not found: ${id}`);
       }
       this.db.prepare('UPDATE whatsapp_channels SET is_default = 0').run();
@@ -1167,9 +1170,11 @@ export class SqliteRepository implements DatabaseRepository {
     const now = new Date().toISOString();
     const existing = await this.getAppSetting(key);
     if (existing) {
+      const nextDescription =
+        description !== undefined && description !== '' ? description : existing.description;
       this.db
         .prepare('UPDATE app_settings SET value = ?, description = ?, updated_at = ? WHERE key = ?')
-        .run(value, description ?? existing.description, now, key);
+        .run(value, nextDescription, now, key);
     } else {
       this.db
         .prepare('INSERT INTO app_settings (key, value, description, updated_at) VALUES (?, ?, ?, ?)')

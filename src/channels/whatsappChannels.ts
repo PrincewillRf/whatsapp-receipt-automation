@@ -185,6 +185,16 @@ export async function listPublicChannels(db: DatabaseRepository): Promise<Public
  * @param input - New channel fields (`label`, `phoneNumberId`, `displayPhoneNumber`, `accessToken`, `isDefault`).
  * @throws Error if `phoneNumberId` or `accessToken` is missing, or if `phoneNumberId` already exists.
  */
+export class ChannelError extends Error {
+  constructor(
+    message: string,
+    public readonly statusCode: 400 | 404 | 409
+  ) {
+    super(message);
+    this.name = 'ChannelError';
+  }
+}
+
 export async function addWhatsAppChannel(
   db: DatabaseRepository,
   input: CreateWhatsAppChannelInput
@@ -192,24 +202,28 @@ export async function addWhatsAppChannel(
   const label = input.label.trim();
   const phoneNumberId = input.phoneNumberId.trim();
   const accessToken = input.accessToken.trim();
-  if (!label) throw new Error('Channel label is required.');
-  if (!phoneNumberId) throw new Error('Meta phone_number_id is required.');
-  if (!accessToken) throw new Error('Meta access_token is required.');
+  const isActive = input.isActive ?? true;
+  if (!label) throw new ChannelError('Channel label is required.', 400);
+  if (!phoneNumberId) throw new ChannelError('Meta phone_number_id is required.', 400);
+  if (!accessToken) throw new ChannelError('Meta access_token is required.', 400);
+  if (!isActive && input.isDefault) {
+    throw new ChannelError('An inactive channel cannot be set as the default channel.', 400);
+  }
 
   const duplicate = await db.getWhatsAppChannelByPhoneNumberId(phoneNumberId);
   if (duplicate) {
-    throw new Error(`Channel with phone_number_id "${phoneNumberId}" already exists.`);
+    throw new ChannelError(`Channel with phone_number_id "${phoneNumberId}" already exists.`, 409);
   }
 
   const existing = await db.listWhatsAppChannels();
-  const shouldBeDefault = Boolean(input.isDefault) || existing.length === 0;
+  const shouldBeDefault = isActive && (Boolean(input.isDefault) || existing.length === 0);
 
   return db.createWhatsAppChannel({
     label,
     phoneNumberId,
     displayPhoneNumber: (input.displayPhoneNumber ?? '').trim(),
     accessToken,
-    isActive: input.isActive ?? true,
+    isActive,
     isDefault: shouldBeDefault,
   });
 }
@@ -225,6 +239,10 @@ export async function switchDefaultWhatsAppChannel(
   db: DatabaseRepository,
   channelId: string
 ): Promise<WhatsAppChannel> {
+  const existing = await db.getWhatsAppChannelById(channelId);
+  if (!existing) {
+    throw new ChannelError(`WhatsApp channel not found: ${channelId}`, 404);
+  }
   return db.setDefaultWhatsAppChannel(channelId);
 }
 
@@ -243,7 +261,14 @@ export async function updateWhatsAppChannelRecord(
   patch: UpdateWhatsAppChannelInput
 ): Promise<WhatsAppChannel> {
   const existing = await db.getWhatsAppChannelById(channelId);
-  if (!existing) throw new Error(`WhatsApp channel not found: ${channelId}`);
+  if (!existing) throw new ChannelError(`WhatsApp channel not found: ${channelId}`, 404);
+
+  if (patch.label !== undefined && !patch.label.trim()) {
+    throw new ChannelError('Channel label cannot be empty.', 400);
+  }
+  if (patch.isActive === false && patch.isDefault === true) {
+    throw new ChannelError('An inactive channel cannot be set as the default channel.', 400);
+  }
 
   const cleanPatch: UpdateWhatsAppChannelInput = {
     label: patch.label !== undefined ? patch.label.trim() : undefined,
@@ -259,6 +284,8 @@ export async function updateWhatsAppChannelRecord(
 
   if (cleanPatch.isActive === false && existing.isDefault) {
     cleanPatch.isDefault = false;
+  } else if (cleanPatch.isDefault === true && cleanPatch.isActive === undefined && !existing.isActive) {
+    cleanPatch.isActive = true;
   }
 
   return db.updateWhatsAppChannel(channelId, cleanPatch);
