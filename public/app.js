@@ -627,7 +627,7 @@ async function loadAdminOverview() {
 
   const tbody = $('admin-businesses-body');
   if (!businesses.length) {
-    tbody.innerHTML = `<tr><td colspan="11" style="text-align:center;color:#64748b;padding:24px">No businesses yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="12" style="text-align:center;color:#64748b;padding:24px">No businesses yet.</td></tr>`;
   } else {
     tbody.innerHTML = businesses
       .map((b) => {
@@ -637,6 +637,12 @@ async function loadAdminOverview() {
             : `${b.quota.monthlyUsed} / ${b.quota.monthlyLimit}`;
         const creditsLabel = `${b.receiptCreditsBalance ?? 0} rcp · ${b.modeBCreditsBalance ?? 0} B`;
         const tplLabel = `${b.templateKey || 'modern'}${b.hasCustomTemplate ? ' (bg)' : ''}`;
+        const sigLabel = b.signatureImage
+          ? 'Photo'
+          : b.signatureText
+          ? `Text: ${b.signatureText}`
+          : 'None';
+        const hasSig = Boolean(b.signatureImage || b.signatureText);
         return `
           <tr>
             <td>
@@ -655,11 +661,13 @@ async function loadAdminOverview() {
             <td>${esc(creditsLabel)}</td>
             <td>${esc(b.modeBUsedThisMonth ?? 0)}</td>
             <td>${esc(tplLabel)}</td>
+            <td>${esc(sigLabel)}</td>
             <td>${b.quota.showWatermark ? 'ON' : 'OFF'}</td>
             <td>${b.modeBEnabled ? '<span class="badge mode-b">Mode B</span>' : 'Mode A'}</td>
             <td>
               <div class="btn-group">
                 <button type="button" class="btn-outline" data-edit="${esc(b.id)}">Customize</button>
+                ${hasSig ? `<button type="button" class="btn-outline" data-clear-sig="${esc(b.id)}">Clear Sig</button>` : ''}
                 <button type="button" class="btn-outline" data-migrate="${esc(b.id)}">Migrate #</button>
               </div>
             </td>
@@ -671,6 +679,23 @@ async function loadAdminOverview() {
       btn.addEventListener('click', () => {
         const biz = businesses.find((x) => x.id === btn.dataset.edit);
         if (biz) openEditModal(biz);
+      });
+    });
+
+    tbody.querySelectorAll('[data-clear-sig]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.clearSig;
+        if (!id) return;
+        try {
+          await api(`/api/admin/businesses/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ signatureImage: null, signatureText: null }),
+          });
+          toast('Signature cleared!');
+          await Promise.all([loadAdminOverview(), loadAccounts()]);
+        } catch (err) {
+          toast(`Failed to clear signature: ${err.message}`);
+        }
       });
     });
 
@@ -736,6 +761,15 @@ function openEditModal(biz) {
   $('edit-custom-bg-status').textContent = biz.hasCustomTemplate
     ? 'Clear saved custom background'
     : 'None uploaded';
+  const hasSig = Boolean(biz.signatureImage || biz.signatureText);
+  const clearSigEl = $('edit-clear-signature');
+  clearSigEl.checked = false;
+  clearSigEl.disabled = !hasSig;
+  $('edit-signature-status').textContent = biz.signatureImage
+    ? 'Clear saved signature photo'
+    : biz.signatureText
+    ? `Clear typed signature ("${biz.signatureText}")`
+    : 'No signature saved';
   $('edit-mode-b').checked = Boolean(biz.modeBEnabled);
   $('edit-footer').value = biz.footerNote || '';
 
@@ -858,6 +892,16 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.open(`/v/${encodeURIComponent(state.lastReceiptCode)}`, '_blank', 'noopener');
         return;
       }
+      if (action === 'update-signature') {
+        if (!state.activePhone) {
+          toast('Select or open a business chat first.');
+          return;
+        }
+        sendMessage({ text: 'UPDATE SIGNATURE' }).then(() => {
+          $('logo-file-input').click();
+        });
+        return;
+      }
       sendMessage({ text: chip.dataset.text });
     });
   });
@@ -954,6 +998,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       accentColor: $('edit-accent-hex').value.trim().toUpperCase(),
       templateKey: $('edit-template-key').value,
       ...($('edit-clear-custom-bg').checked ? { customTemplateBg: null } : {}),
+      ...($('edit-clear-signature').checked ? { signatureImage: null, signatureText: null } : {}),
       modeBEnabled: $('edit-mode-b').checked,
       footerNote: $('edit-footer').value.trim(),
     };

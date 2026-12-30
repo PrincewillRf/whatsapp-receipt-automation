@@ -1,7 +1,10 @@
+import zlib from 'node:zlib';
 import { Resvg } from '@resvg/resvg-js';
 
 export const MAX_TEMPLATE_WIDTH = 1080;
 export const MAX_TEMPLATE_BYTES = 150 * 1024; // ~150 KB target for 512MB RAM & DB efficiency
+export const MAX_SIGNATURE_WIDTH = 400;
+export const MAX_SIGNATURE_BYTES = 30 * 1024; // ~30 KB target for crisp lightweight transparent PNG
 
 export interface CompressedTemplateResult {
   dataUri: string;
@@ -65,6 +68,63 @@ function detectMimeFromBuffer(buf: Buffer, fallbackMime: string): string {
     return 'image/jpeg';
   }
   return normalizeMime(fallbackMime);
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const typeBuf = Buffer.from(type, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const crcInput = Buffer.concat([typeBuf, data]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function encodeRgbaToPng(rgba: Uint8Array, width: number, height: number): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0; // compression
+  ihdr[11] = 0; // filter
+  ihdr[12] = 0; // interlace
+
+  const stride = width * 4;
+  const raw = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) {
+    const rowOut = y * (stride + 1);
+    raw[rowOut] = 0; // filter type 0 (None)
+    raw.set(rgba.subarray(y * stride, (y + 1) * stride), rowOut + 1);
+  }
+  const idat = zlib.deflateSync(raw, { level: 9 });
+  return Buffer.concat([
+    signature,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 /**
@@ -131,6 +191,148 @@ export function compressTemplateBackground(
 
   if (!bestBuf) {
     throw new Error('Could not process the uploaded template image. Please send a PNG or JPG image.');
+  }
+
+  return {
+    dataUri: `data:image/png;base64,${bestBuf.toString('base64')}`,
+    mimeType: 'image/png',
+    bytes: bestBuf.length,
+    width: bestWidth,
+    height: bestHeight,
+  };
+}
+
+/**
+ * Resizes an uploaded signature photo to max 400px wide, removes near-white / light paper
+ * background pixels (alpha = 0), preserves dark ink strokes with clean anti-aliased edges,
+ * crops excess blank margins, and outputs a crisp transparent PNG data URI (<= ~30 KB).
+ */
+export function processSignatureImage(
+  rawBuffer: Buffer,
+  mimeType = 'image/png'
+): CompressedTemplateResult {
+  if (!rawBuffer || rawBuffer.length === 0) {
+    throw new Error('Uploaded signature image is empty.');
+  }
+
+  const detectedMime = detectMimeFromBuffer(rawBuffer, mimeType);
+  const size = detectImageSize(rawBuffer) ?? { width: MAX_SIGNATURE_WIDTH, height: 160 };
+  const safeWidth = Math.max(1, size.width);
+  const safeHeight = Math.max(1, size.height);
+  const aspectRatio = safeHeight / safeWidth;
+  const sourceDataUri = `data:${detectedMime};base64,${rawBuffer.toString('base64')}`;
+
+  const candidateWidths = [MAX_SIGNATURE_WIDTH, 320, 260, 200].filter(
+    (w) => w <= Math.max(200, Math.min(safeWidth, MAX_SIGNATURE_WIDTH))
+  );
+  const widths = candidateWidths.length > 0 ? candidateWidths : [Math.min(safeWidth, MAX_SIGNATURE_WIDTH)];
+
+  let bestBuf: Buffer | null = null;
+  let bestWidth = 0;
+  let bestHeight = 0;
+
+  for (const targetWidth of widths) {
+    const targetHeight = Math.max(1, Math.round(targetWidth * aspectRatio));
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${targetWidth}" height="${targetHeight}" viewBox="0 0 ${targetWidth} ${targetHeight}"><image href="${sourceDataUri}" width="${targetWidth}" height="${targetHeight}" preserveAspectRatio="xMidYMid meet"/></svg>`;
+    const resvg = new Resvg(svg, {
+      fitTo: { mode: 'width', value: targetWidth },
+    });
+    const rendered = resvg.render();
+    const w = rendered.width;
+    const h = rendered.height;
+    const pixels = new Uint8Array(rendered.pixels);
+
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = (y * w + x) * 4;
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
+        const a = pixels[i + 3];
+
+        if (a < 16) {
+          pixels[i] = 0;
+          pixels[i + 1] = 0;
+          pixels[i + 2] = 0;
+          pixels[i + 3] = 0;
+          continue;
+        }
+
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const chroma = maxC - minC;
+
+        // Near-white or pale paper shadow -> fully transparent
+        if (lum >= 210 || (lum >= 188 && chroma < 28)) {
+          pixels[i] = 0;
+          pixels[i + 1] = 0;
+          pixels[i + 2] = 0;
+          pixels[i + 3] = 0;
+          continue;
+        }
+
+        // Smooth feather on anti-aliased edge pixels around strokes
+        if (lum > 155 && chroma < 40) {
+          const factor = (210 - lum) / (210 - 155);
+          const nextA = Math.round(a * Math.max(0, Math.min(1, factor)));
+          if (nextA < 18) {
+            pixels[i] = 0;
+            pixels[i + 1] = 0;
+            pixels[i + 2] = 0;
+            pixels[i + 3] = 0;
+            continue;
+          }
+          pixels[i + 3] = nextA;
+        } else {
+          pixels[i + 3] = a;
+        }
+
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+
+    let outRgba = pixels;
+    let outW = w;
+    let outH = h;
+
+    // Trim excess blank margins with a tiny 4px pad when ink pixels are present
+    if (maxX >= minX && maxY >= minY) {
+      const pad = 4;
+      const cx0 = Math.max(0, minX - pad);
+      const cy0 = Math.max(0, minY - pad);
+      const cx1 = Math.min(w - 1, maxX + pad);
+      const cy1 = Math.min(h - 1, maxY + pad);
+      outW = cx1 - cx0 + 1;
+      outH = cy1 - cy0 + 1;
+      outRgba = new Uint8Array(outW * outH * 4);
+      for (let y = 0; y < outH; y += 1) {
+        const srcStart = ((cy0 + y) * w + cx0) * 4;
+        outRgba.set(pixels.subarray(srcStart, srcStart + outW * 4), y * outW * 4);
+      }
+    }
+
+    const encoded = encodeRgbaToPng(outRgba, outW, outH);
+    if (!bestBuf || encoded.length < bestBuf.length) {
+      bestBuf = encoded;
+      bestWidth = outW;
+      bestHeight = outH;
+    }
+    if (encoded.length <= MAX_SIGNATURE_BYTES) {
+      break;
+    }
+  }
+
+  if (!bestBuf) {
+    throw new Error('Could not process signature image. Please send a clear PNG or JPG photo.');
   }
 
   return {

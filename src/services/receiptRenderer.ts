@@ -13,7 +13,7 @@ interface FontConfig {
   name: string;
   data: Buffer;
   weight: 400 | 500 | 600 | 700;
-  style: 'normal';
+  style: 'normal' | 'italic';
 }
 
 type VNode = { type: string; props: Record<string, unknown> };
@@ -50,10 +50,15 @@ function loadFonts(): FontConfig[] {
   if (cachedFonts) return cachedFonts;
 
   const fonts: FontConfig[] = [];
-  const load = (relPath: string, name: string, weight: 400 | 500 | 600 | 700) => {
+  const load = (
+    relPath: string,
+    name: string,
+    weight: 400 | 500 | 600 | 700,
+    style: 'normal' | 'italic' = 'normal'
+  ) => {
     const full = path.resolve(process.cwd(), relPath);
     if (fs.existsSync(full)) {
-      fonts.push({ name, data: fs.readFileSync(full), weight, style: 'normal' });
+      fonts.push({ name, data: fs.readFileSync(full), weight, style });
     }
   };
 
@@ -70,6 +75,19 @@ function loadFonts(): FontConfig[] {
   load('assets/fonts/LiberationSans-Bold.ttf', 'CurrencySans', 700);
   load('assets/fonts/DejaVuSans.ttf', 'CurrencyFallback', 400);
   load('assets/fonts/DejaVuSans-Bold.ttf', 'CurrencyFallback', 700);
+
+  // Bundled italic/script font for typed vendor signatures (with clean fallback)
+  load('assets/fonts/LiberationSerif-Italic.ttf', 'SignatureScript', 400, 'italic');
+  if (!fonts.some((f) => f.name === 'SignatureScript')) {
+    const sysItalic = [
+      '/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf',
+      '/usr/share/fonts/truetype/freefont/FreeSerifItalic.ttf',
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf',
+    ].find((p) => fs.existsSync(p));
+    if (sysItalic) {
+      fonts.push({ name: 'SignatureScript', data: fs.readFileSync(sysItalic), weight: 400, style: 'italic' });
+    }
+  }
 
   if (fonts.length === 0) {
     const sysRegular = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
@@ -471,24 +489,117 @@ function buildItemTableHeader(borderBottom = '2px solid #0F172A'): VNode {
   );
 }
 
+function buildSignatureBlock(
+  ctx: RenderContext,
+  opts?: {
+    width?: number;
+    maxImgHeight?: number;
+    fontSize?: number;
+    color?: string;
+    labelColor?: string;
+    lineColor?: string;
+    label?: string;
+    align?: 'flex-start' | 'center';
+  }
+): VNode | null {
+  const sigImg = ctx.business.signatureImage;
+  const sigText = (ctx.business.signatureText || '').trim();
+  if (!sigImg && !sigText) return null;
+
+  const width = opts?.width ?? 190;
+  const maxImgHeight = opts?.maxImgHeight ?? 48;
+  const fontSize = opts?.fontSize ?? 26;
+  const color = opts?.color ?? '#0F172A';
+  const labelColor = opts?.labelColor ?? '#64748B';
+  const lineColor = opts?.lineColor ?? '#334155';
+  const label = opts?.label ?? 'Authorized Signature';
+  const align = opts?.align ?? 'flex-start';
+
+  const content = sigImg
+    ? img(sigImg, width, maxImgHeight, {
+        width: `${width}px`,
+        height: `${maxImgHeight}px`,
+        objectFit: 'contain',
+        objectPosition: align === 'center' ? 'center bottom' : 'left bottom',
+      })
+    : el(
+        'span',
+        {
+          fontFamily: 'SignatureScript, CurrencySans, CurrencyFallback, Inter',
+          fontStyle: 'italic',
+          fontSize: `${fontSize}px`,
+          fontWeight: 400,
+          color,
+          lineHeight: 1.05,
+          paddingBottom: '2px',
+          whiteSpace: 'nowrap',
+        },
+        sigText
+      );
+
+  return el(
+    'div',
+    {
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: align,
+      width: `${width}px`,
+    },
+    [
+      el(
+        'div',
+        {
+          display: 'flex',
+          alignItems: 'flex-end',
+          justifyContent: align,
+          width: '100%',
+          minHeight: `${Math.max(32, maxImgHeight)}px`,
+          paddingBottom: '4px',
+        },
+        [content]
+      ),
+      el('div', { display: 'flex', width: '100%', height: '1px', backgroundColor: lineColor }),
+      el(
+        'span',
+        {
+          fontSize: '11px',
+          fontWeight: 600,
+          color: labelColor,
+          letterSpacing: '0.04em',
+          marginTop: '4px',
+        },
+        label
+      ),
+    ]
+  );
+}
+
 function buildQrFooter(ctx: RenderContext): VNode {
+  const sigNode = buildSignatureBlock(ctx, { width: 190, maxImgHeight: 46, fontSize: 26 });
   return el(
     'div',
     {
       display: 'flex',
       flexDirection: 'row',
       justifyContent: 'space-between',
-      alignItems: 'center',
+      alignItems: 'flex-end',
       marginTop: '24px',
       paddingTop: '18px',
       borderTop: '1px dashed #CBD5E1',
     },
     [
-      el('div', { display: 'flex', flexDirection: 'column', maxWidth: '470px', paddingRight: '18px' }, [
+      el('div', { display: 'flex', flexDirection: 'column', maxWidth: sigNode ? '280px' : '470px', paddingRight: '14px' }, [
         el('span', { fontSize: '15px', fontWeight: 600, color: '#0F172A', lineHeight: 1.4 }, ctx.footerNoteText),
         el('span', { fontSize: '13px', color: '#64748B', marginTop: '6px' }, `Scan QR to verify authenticity • Ref ${ctx.receipt.receiptNumber}`),
       ]),
-      buildQrBox(ctx.qrDataUri, 92),
+      el(
+        'div',
+        { display: 'flex', flexDirection: 'row', alignItems: 'flex-end', gap: '16px' },
+        [
+          ...(sigNode ? [sigNode] : []),
+          buildQrBox(ctx.qrDataUri, 92),
+        ]
+      ),
     ]
   );
 }
@@ -961,15 +1072,49 @@ function buildBookletLayout(ctx: RenderContext): { vnode: VNode; width: number; 
                       display: 'flex',
                       flexDirection: 'column',
                       justifyContent: 'flex-end',
-                      height: '78px',
+                      height: '86px',
                       width: '320px',
                       border: '1.5px solid #334155',
                       padding: '8px 12px',
                       backgroundColor: '#FFFFFF',
                     },
                     [
+                      ...(ctx.business.signatureImage
+                        ? [
+                            img(ctx.business.signatureImage, 220, 44, {
+                              width: '220px',
+                              height: '44px',
+                              objectFit: 'contain',
+                              objectPosition: 'left bottom',
+                              marginBottom: '3px',
+                            }),
+                          ]
+                        : ctx.business.signatureText?.trim()
+                        ? [
+                            el(
+                              'span',
+                              {
+                                fontFamily: 'SignatureScript, CurrencySans, CurrencyFallback, Inter',
+                                fontStyle: 'italic',
+                                fontSize: '26px',
+                                fontWeight: 400,
+                                color: '#0F172A',
+                                lineHeight: 1.05,
+                                marginBottom: '3px',
+                                whiteSpace: 'nowrap',
+                              },
+                              ctx.business.signatureText.trim()
+                            ),
+                          ]
+                        : []),
                       el('div', { display: 'flex', height: '1px', backgroundColor: '#0F172A', marginBottom: '6px' }),
-                      el('span', { fontSize: '12px', fontWeight: 700, color: '#334155', letterSpacing: '0.04em' }, 'Authorized Signature / Stamp'),
+                      el(
+                        'span',
+                        { fontSize: '12px', fontWeight: 700, color: '#334155', letterSpacing: '0.04em' },
+                        ctx.business.signatureImage || ctx.business.signatureText?.trim()
+                          ? 'Authorized Signature'
+                          : 'Authorized Signature / Stamp'
+                      ),
                     ]
                   ),
                   el('span', { fontSize: '13px', color: '#475569', marginTop: '8px' }, ctx.footerNoteText),
@@ -1118,14 +1263,47 @@ function buildThermalLayout(ctx: RenderContext): { vnode: VNode; width: number; 
               : []),
             ...(bankNode ? [bankNode] : []),
             dashedLine(14, 12),
-            el('div', { display: 'flex', flexDirection: 'column', alignItems: 'center' }, [
-              buildQrBox(ctx.qrDataUri, 96),
-              el('span', { fontSize: '12px', fontWeight: 700, color: '#000000', marginTop: '8px' }, `REF: ${ctx.receipt.receiptNumber}`),
-              el('span', { fontSize: '12px', color: '#374151', marginTop: '4px', textAlign: 'center' }, ctx.footerNoteText),
-              ctx.receipt.showWatermark
-                ? el('span', { fontSize: '11px', color: '#4B5563', marginTop: '10px', letterSpacing: '0.04em' }, `*** Powered by ${config.platformName} ***`)
-                : null,
-            ].filter(Boolean)),
+            (() => {
+              const sigNode = buildSignatureBlock(ctx, {
+                width: 190,
+                maxImgHeight: 42,
+                fontSize: 22,
+                color: '#000000',
+                labelColor: '#111827',
+                lineColor: '#000000',
+                align: 'center',
+              });
+              if (sigNode) {
+                return el('div', { display: 'flex', flexDirection: 'column', alignItems: 'center' }, [
+                  el(
+                    'div',
+                    {
+                      display: 'flex',
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-end',
+                      width: '100%',
+                      gap: '16px',
+                      marginBottom: '8px',
+                    },
+                    [sigNode, buildQrBox(ctx.qrDataUri, 92)]
+                  ),
+                  el('span', { fontSize: '12px', fontWeight: 700, color: '#000000', marginTop: '4px' }, `REF: ${ctx.receipt.receiptNumber}`),
+                  el('span', { fontSize: '12px', color: '#374151', marginTop: '4px', textAlign: 'center' }, ctx.footerNoteText),
+                  ctx.receipt.showWatermark
+                    ? el('span', { fontSize: '11px', color: '#4B5563', marginTop: '10px', letterSpacing: '0.04em' }, `*** Powered by ${config.platformName} ***`)
+                    : null,
+                ].filter(Boolean));
+              }
+              return el('div', { display: 'flex', flexDirection: 'column', alignItems: 'center' }, [
+                buildQrBox(ctx.qrDataUri, 96),
+                el('span', { fontSize: '12px', fontWeight: 700, color: '#000000', marginTop: '8px' }, `REF: ${ctx.receipt.receiptNumber}`),
+                el('span', { fontSize: '12px', color: '#374151', marginTop: '4px', textAlign: 'center' }, ctx.footerNoteText),
+                ctx.receipt.showWatermark
+                  ? el('span', { fontSize: '11px', color: '#4B5563', marginTop: '10px', letterSpacing: '0.04em' }, `*** Powered by ${config.platformName} ***`)
+                  : null,
+              ].filter(Boolean));
+            })(),
           ]
         ),
       ]

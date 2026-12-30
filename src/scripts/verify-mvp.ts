@@ -22,7 +22,9 @@ import {
 import { SqliteRepository } from '../db/sqlite.js';
 import { verifyPaystackSignature } from '../services/billing.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
+import { Resvg } from '@resvg/resvg-js';
 import { getRenderConcurrencyStats, renderReceiptPng } from '../services/receiptRenderer.js';
+import { MAX_SIGNATURE_BYTES, MAX_SIGNATURE_WIDTH, processSignatureImage } from '../services/templateImage.js';
 import { verifyWhatsAppSignature } from '../services/whatsapp.js';
 import {
   startOfMonthLagosIso,
@@ -270,8 +272,10 @@ async function run() {
   r = await send(owner, 'No refunds after 48 hrs. Thank you!');
   assert.match(r[0].text || '', /Bank/i);
   r = await send(owner, 'SKIP');
+  assert.match(r[0].text || '', /Almost done! Add your receipt signature/i);
+  r = await send(owner, 'SKIP');
   assert.match(r[0].text || '', /ready/i);
-  console.log('✓ Onboarding flow completed (defaults to ₦ NGN + optional bank step)');
+  console.log('✓ Onboarding flow completed (defaults to ₦ NGN + optional bank & signature steps)');
 
   // Free plan receipt (with watermark!)
   r = await send(
@@ -758,6 +762,127 @@ async function run() {
   });
   assert.ok(fallbackPng.length > 10000);
   console.log('✓ CLEAR TEMPLATE reverts cleanly & null custom_bg falls back to modern');
+
+  // --- Phase 6: Vendor Signatures (Onboarding, Background Removal, Commands, 5 Templates) ---
+  // 6a. processSignatureImage() removes white paper pixels (alpha = 0), preserves dark ink, resizes <= 400px, <= 30KB
+  const sigSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300" viewBox="0 0 800 300">
+    <rect width="800" height="300" fill="#FAF9F6"/>
+    <path d="M120 200 C180 80, 260 220, 340 120 C410 60, 460 230, 560 150 C620 110, 650 180, 690 160" fill="none" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
+  </svg>`;
+  const rawSigPng = Buffer.from(new Resvg(sigSvg).render().asPng());
+  const processedSig = processSignatureImage(rawSigPng, 'image/png');
+  assert.ok(processedSig.dataUri.startsWith('data:image/png;base64,'));
+  assert.ok(processedSig.width <= MAX_SIGNATURE_WIDTH, `Expected width <= ${MAX_SIGNATURE_WIDTH}, got ${processedSig.width}`);
+  assert.ok(processedSig.bytes <= MAX_SIGNATURE_BYTES, `Expected bytes <= ${MAX_SIGNATURE_BYTES}, got ${processedSig.bytes}`);
+  // Decode processed PNG with Resvg to verify corner paper pixel is transparent (alpha = 0) & ink pixels exist
+  const checkSigResvg = new Resvg(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${processedSig.width}" height="${processedSig.height}"><image href="${processedSig.dataUri}" width="${processedSig.width}" height="${processedSig.height}"/></svg>`
+  ).render();
+  const checkPixels = checkSigResvg.pixels;
+  assert.equal(checkPixels[3], 0, 'Expected top-left paper pixel alpha to be 0 (transparent)');
+  let opaqueInkCount = 0;
+  for (let i = 3; i < checkPixels.length; i += 4) {
+    if (checkPixels[i] > 200) opaqueInkCount += 1;
+  }
+  assert.ok(opaqueInkCount > 50, 'Expected dark ink stroke pixels to be preserved');
+  console.log(`✓ processSignatureImage() removed background, kept ink (${processedSig.width}x${processedSig.height}, ${Math.round(processedSig.bytes / 1024 * 10) / 10} KB)`);
+
+  // 6b. Onboarding signature capture: typed name (with optional SIGN prefix + 32 char limit)
+  const sigTypedPhone = '2348091112222';
+  await send(sigTypedPhone, 'START');
+  await send(sigTypedPhone, 'Typed Sig Shop');
+  await send(sigTypedPhone, 'SKIP');
+  await send(sigTypedPhone, 'SKIP');
+  await send(sigTypedPhone, 'OK');
+  await send(sigTypedPhone, 'SKIP');
+  r = await send(sigTypedPhone, 'SKIP');
+  assert.match(r[0].text || '', /Almost done! Add your receipt signature/i);
+  r = await send(sigTypedPhone, 'SIGN Ada Obi Very Long Signature Name Exceeding Thirty Two Chars');
+  assert.match(r[0].text || '', /ready/i);
+  const typedBiz = (await db.getBusinessByOwnerPhone(sigTypedPhone))!;
+  assert.equal(typedBiz.onboardingStep, 'completed');
+  assert.equal(typedBiz.signatureImage, null);
+  assert.equal(typedBiz.signatureText, 'Ada Obi Very Long Signature Name');
+  assert.equal(typedBiz.signatureText!.length, 32);
+  console.log('✓ START onboarding typed signature strips SIGN prefix and caps at 32 chars');
+
+  // 6c. Onboarding signature capture: photo upload
+  const sigPhotoPhone = '2348093334444';
+  await send(sigPhotoPhone, 'START');
+  await send(sigPhotoPhone, 'Photo Sig Shop');
+  await send(sigPhotoPhone, 'SKIP');
+  await send(sigPhotoPhone, 'SKIP');
+  await send(sigPhotoPhone, 'OK');
+  await send(sigPhotoPhone, 'SKIP');
+  r = await send(sigPhotoPhone, 'SKIP');
+  assert.match(r[0].text || '', /Almost done! Add your receipt signature/i);
+  r = await handleIncomingBotMessage(db, {
+    senderPhone: sigPhotoPhone,
+    text: '',
+    imageBuffer: rawSigPng,
+    imageMimeType: 'image/png',
+    channel: 'simulator',
+  });
+  assert.match(r[0].text || '', /ready/i);
+  const photoBiz = (await db.getBusinessByOwnerPhone(sigPhotoPhone))!;
+  assert.equal(photoBiz.onboardingStep, 'completed');
+  assert.ok(photoBiz.signatureImage?.startsWith('data:image/png;base64,'));
+  assert.equal(photoBiz.signatureText, null);
+  console.log('✓ START onboarding photo signature processes and saves transparent PNG');
+
+  // 6d. Standalone commands: HELP, UPDATE SIGNATURE, SIGN <Name>, CLEAR SIGNATURE
+  r = await send(migratedOwner, 'HELP');
+  assert.match(r[0].text || '', /UPDATE SIGNATURE/i);
+  assert.match(r[0].text || '', /SIGN <Name>/i);
+  assert.match(r[0].text || '', /CLEAR SIGNATURE/i);
+
+  r = await send(migratedOwner, 'UPDATE SIGNATURE');
+  assert.match(r[0].text || '', /dark pen on plain white paper/i);
+  r = await handleIncomingBotMessage(db, {
+    senderPhone: migratedOwner,
+    text: '',
+    imageBuffer: rawSigPng,
+    imageMimeType: 'image/png',
+    channel: 'simulator',
+  });
+  assert.match(r[0].text || '', /Signature photo saved/i);
+  let sigBiz = (await db.getBusinessById(biz.id))!;
+  assert.ok(sigBiz.signatureImage?.startsWith('data:image/png;base64,'));
+  assert.equal(sigBiz.signatureText, null);
+
+  r = await send(migratedOwner, 'SIGN Ada Obi');
+  assert.match(r[0].text || '', /Ada Obi/);
+  sigBiz = (await db.getBusinessById(biz.id))!;
+  assert.equal(sigBiz.signatureText, 'Ada Obi');
+  assert.equal(sigBiz.signatureImage, null);
+
+  // 6e. Render all 5 templates with typed script signature AND transparent image signature
+  const allTemplates = ['modern', 'banner', 'booklet', 'thermal', 'custom_bg'] as const;
+  for (const tpl of allTemplates) {
+    const withTextPng = await renderReceiptPng(bizAReceipt, {
+      ...proAfter,
+      templateKey: tpl,
+      signatureText: 'Ada Obi',
+      signatureImage: null,
+    });
+    assert.ok(withTextPng.length > 10000, `Expected valid PNG for ${tpl} with signatureText`);
+
+    const withImgPng = await renderReceiptPng(bizAReceipt, {
+      ...proAfter,
+      templateKey: tpl,
+      signatureText: null,
+      signatureImage: processedSig.dataUri,
+    });
+    assert.ok(withImgPng.length > 10000, `Expected valid PNG for ${tpl} with signatureImage`);
+  }
+  console.log('✓ All 5 templates rendered cleanly with both script text & transparent photo signatures');
+
+  r = await send(migratedOwner, 'CLEAR SIGNATURE');
+  assert.match(r[0].text || '', /cleared/i);
+  sigBiz = (await db.getBusinessById(biz.id))!;
+  assert.equal(sigBiz.signatureImage, null);
+  assert.equal(sigBiz.signatureText, null);
+  console.log('✓ UPDATE SIGNATURE, SIGN <Name>, CLEAR SIGNATURE, and HELP menu work');
 
   await db.close();
   console.log('--- ALL CHECKS PASSED ---');

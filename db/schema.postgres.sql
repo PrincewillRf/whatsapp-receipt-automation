@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS businesses (
   accent_color TEXT NOT NULL DEFAULT '#0F766E',
   template_key TEXT NOT NULL DEFAULT 'modern',
   custom_template_bg TEXT,
+  signature_image TEXT,
+  signature_text TEXT,
   bank_name TEXT NOT NULL DEFAULT '',
   account_number TEXT NOT NULL DEFAULT '',
   account_name TEXT NOT NULL DEFAULT '',
@@ -55,6 +57,8 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS last_receipt_seq INTEGER NOT NUL
 UPDATE businesses SET last_receipt_seq = GREATEST(0, next_receipt_seq - 1) WHERE last_receipt_seq = 0 AND next_receipt_seq > 1;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS template_key TEXT NOT NULL DEFAULT 'modern';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS custom_template_bg TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS signature_image TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS signature_text TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS bank_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_number TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_name TEXT NOT NULL DEFAULT '';

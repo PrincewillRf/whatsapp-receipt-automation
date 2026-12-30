@@ -98,6 +98,8 @@ export class SqliteRepository implements DatabaseRepository {
         accent_color TEXT NOT NULL DEFAULT '#0F766E',
         template_key TEXT NOT NULL DEFAULT 'modern',
         custom_template_bg TEXT,
+        signature_image TEXT,
+        signature_text TEXT,
         bank_name TEXT NOT NULL DEFAULT '',
         account_number TEXT NOT NULL DEFAULT '',
         account_name TEXT NOT NULL DEFAULT '',
@@ -217,6 +219,8 @@ export class SqliteRepository implements DatabaseRepository {
     );
     this.ensureColumn('businesses', 'template_key', "TEXT NOT NULL DEFAULT 'modern'");
     this.ensureColumn('businesses', 'custom_template_bg', 'TEXT');
+    this.ensureColumn('businesses', 'signature_image', 'TEXT');
+    this.ensureColumn('businesses', 'signature_text', 'TEXT');
     this.ensureColumn('businesses', 'receipt_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_used_this_month', 'INTEGER NOT NULL DEFAULT 0');
@@ -269,6 +273,8 @@ export class SqliteRepository implements DatabaseRepository {
       accentColor: String(row.accent_color),
       templateKey: String(row.template_key || 'modern') as TemplateKey,
       customTemplateBg: row.custom_template_bg ? String(row.custom_template_bg) : null,
+      signatureImage: row.signature_image ? String(row.signature_image) : null,
+      signatureText: row.signature_text ? String(row.signature_text) : null,
       bankName: String(row.bank_name ?? ''),
       accountNumber: String(row.account_number ?? ''),
       accountName: String(row.account_name ?? ''),
@@ -527,6 +533,14 @@ export class SqliteRepository implements DatabaseRepository {
     if (patch.customTemplateBg !== undefined) {
       sets.push('custom_template_bg = ?');
       values.push(patch.customTemplateBg);
+    }
+    if (patch.signatureImage !== undefined) {
+      sets.push('signature_image = ?');
+      values.push(patch.signatureImage);
+    }
+    if (patch.signatureText !== undefined) {
+      sets.push('signature_text = ?');
+      values.push(patch.signatureText);
     }
     if (patch.bankName !== undefined) {
       sets.push('bank_name = ?');

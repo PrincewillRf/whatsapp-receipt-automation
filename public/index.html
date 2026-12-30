@@ -85,6 +85,9 @@
           </select>
           <button class="chip" data-text="UPLOAD TEMPLATE">UPLOAD TEMPLATE</button>
           <button class="chip" data-text="CLEAR TEMPLATE">CLEAR TEMPLATE</button>
+          <button id="chip-update-signature" class="chip" data-action="update-signature">UPDATE SIGNATURE</button>
+          <button class="chip" data-text="SIGN Ada Obi">SIGN Ada Obi</button>
+          <button class="chip" data-text="CLEAR SIGNATURE">CLEAR SIGNATURE</button>
           <button class="chip" data-text="START">START</button>
           <button class="chip" data-text="SET BANK GTBank | 0123456789 | Ada Kicks Lagos">SET BANK</button>
           <button class="chip" data-text="INVOICE Ada Obi 2x Sneakers 25k each, delivery 3k">INVOICE</button>
@@ -205,6 +208,7 @@
                 <th>Credits</th>
                 <th>Mode B Used</th>
                 <th>Template</th>
+                <th>Signature</th>
                 <th>Watermark</th>
                 <th>Delivery</th>
                 <th>Actions</th>
@@ -330,6 +334,14 @@
               <span id="edit-custom-bg-status">None uploaded</span>
             </label>
           </div>
+        </div>
+
+        <div class="form-row">
+          <label for="edit-clear-signature">Vendor Signature</label>
+          <label class="checkbox-row" style="margin:0;padding:8px 10px">
+            <input id="edit-clear-signature" type="checkbox" />
+            <span id="edit-signature-status">No signature saved</span>
+          </label>
         </div>
 
         <label class="checkbox-row">

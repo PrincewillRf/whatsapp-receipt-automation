@@ -42,7 +42,7 @@ import {
 import { createBillingCheckout } from './billing.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
-import { compressTemplateBackground } from './templateImage.js';
+import { compressTemplateBackground, processSignatureImage } from './templateImage.js';
 import { sendModeBTemplateReceipt } from './whatsapp.js';
 
 const startOfTodayIso = startOfTodayLagosIso;
@@ -223,6 +223,9 @@ function formatHelpMessage(business: Business, quota: BusinessQuota, isOwner: bo
     lines.push(
       `• *SET BANK Bank | 0123456789 | Account Name* — Save bank details`,
       `• *UPDATE LOGO* — Change your receipt logo`,
+      `• *UPDATE SIGNATURE* — Upload a photo of your signature`,
+      `• *SIGN <Name>* — Generate a typed script signature`,
+      `• *CLEAR SIGNATURE* — Remove your saved signature`,
       `• *UPDATE TEMPLATE* — Choose receipt style (Modern/Banner/Booklet/Thermal)`,
       `• *UPLOAD TEMPLATE* — Upload custom letterhead (Pro or PAYG credits)`,
       `• *CLEAR TEMPLATE* — Revert back to Modern template`,
@@ -624,7 +627,7 @@ async function handleOnboarding(
           return [
             textReply(
               sender,
-              `${parsedBank.error}\n\n_(Or reply *SKIP* to finish setup now.)_`
+              `${parsedBank.error}\n\n_(Or reply *SKIP* to continue.)_`
             ),
           ];
         }
@@ -635,11 +638,69 @@ async function handleOnboarding(
         };
       }
 
-      const updated = await db.updateBusiness(business.id, {
+      await db.updateBusiness(business.id, {
         ...bankPatch,
+        onboardingStep: 'signature',
+        pendingAction: { type: 'none' },
+      });
+
+      return [
+        textReply(
+          sender,
+          [
+            `Almost done! Add your receipt signature so every receipt looks official:`,
+            `• Send a clear photo of your signature on white paper, OR`,
+            `• Type your name to auto-generate a signature (e.g., Ada Obi), OR`,
+            `• Reply SKIP to add it later.`,
+          ].join('\n')
+        ),
+      ];
+    }
+
+    case 'signature': {
+      let signaturePatch: { signatureImage?: string | null; signatureText?: string | null } = {};
+      if (msg.imageBuffer && msg.imageBuffer.length > 0) {
+        try {
+          const processed = processSignatureImage(msg.imageBuffer, msg.imageMimeType);
+          signaturePatch = {
+            signatureImage: processed.dataUri,
+            signatureText: null,
+          };
+        } catch (err) {
+          return [
+            textReply(
+              sender,
+              `⚠️ Could not process that signature image (${(err as Error).message}). Please send a clear PNG/JPG photo, type your name, or reply *SKIP*.`
+            ),
+          ];
+        }
+      } else if (upper !== 'SKIP' && upper !== 'NONE' && text) {
+        const stripped = text.replace(/^SIGN\s+/i, '').trim().slice(0, 32);
+        if (!stripped) {
+          return [
+            textReply(
+              sender,
+              `Please send a signature photo, type your name (max 32 chars), or reply *SKIP*.`
+            ),
+          ];
+        }
+        signaturePatch = {
+          signatureText: stripped,
+          signatureImage: null,
+        };
+      }
+
+      const updated = await db.updateBusiness(business.id, {
+        ...signaturePatch,
         onboardingStep: 'completed',
         pendingAction: { type: 'none' },
       });
+
+      const sigSummary = updated.signatureImage
+        ? 'Photo saved'
+        : updated.signatureText
+        ? `"${updated.signatureText}"`
+        : 'Not set (run UPDATE SIGNATURE or SIGN <Name> anytime)';
 
       return [
         textReply(
@@ -649,6 +710,7 @@ async function handleOnboarding(
             ``,
             `Currency: *${updated.currencyCode} (${updated.currencySymbol.trim()})*`,
             `Bank: *${hasBankAccount(updated) ? `${updated.bankName} · ${updated.accountNumber}` : 'Not set (run SET BANK anytime)'}*`,
+            `Signature: *${sigSummary}*`,
             `Delivery: *Mode A* (PNG sent right back here — tap Forward → Customer)`,
             `Plan: *FREE* (${config.freeMonthlyLimit} receipts/month)`,
             ``,
@@ -867,6 +929,49 @@ export async function handleIncomingBotMessage(
     if (!upper.startsWith('UPDATE') && !upper.startsWith('CLEAR') && !upper.startsWith('UPLOAD') && upper !== 'HELP') {
       return finalize([
         textReply(sender, `${UPLOAD_TEMPLATE_REMINDER}\n\n_(Reply *CANCEL* to abort.)_`),
+      ]);
+    }
+  }
+
+  if (business.pendingAction.type === 'update_signature' && isOwner) {
+    if (msg.imageBuffer && msg.imageBuffer.length > 0) {
+      try {
+        const processed = processSignatureImage(msg.imageBuffer, msg.imageMimeType);
+        await db.updateBusiness(business.id, {
+          signatureImage: processed.dataUri,
+          signatureText: null,
+          pendingAction: { type: 'none' },
+        });
+        const kb = Math.max(1, Math.round(processed.bytes / 1024));
+        return finalize([
+          textReply(
+            sender,
+            `✅ Signature photo saved for *${business.name}* (${kb} KB, transparent background)! Your next receipt will display it automatically.`
+          ),
+        ]);
+      } catch (err) {
+        return finalize([
+          textReply(
+            sender,
+            `⚠️ Could not process that signature image (${(err as Error).message}). Please send a clear PNG or JPG photo, reply *SIGN Your Name*, or *CANCEL*.`
+          ),
+        ]);
+      }
+    }
+    if (upper === 'CLEAR' || upper === 'REMOVE') {
+      await db.updateBusiness(business.id, {
+        signatureImage: null,
+        signatureText: null,
+        pendingAction: { type: 'none' },
+      });
+      return finalize([textReply(sender, `✅ Signature cleared for *${business.name}*.`)]);
+    }
+    if (!upper.startsWith('SIGN ') && !upper.startsWith('UPDATE') && !upper.startsWith('CLEAR') && upper !== 'HELP') {
+      return finalize([
+        textReply(
+          sender,
+          `Please send a clear photo of your signature written with a dark pen on plain white paper (or reply *SIGN Your Name* to generate a typed signature, or *CANCEL* to abort).`
+        ),
       ]);
     }
   }
@@ -1338,6 +1443,73 @@ export async function handleIncomingBotMessage(
           : `✅ Template reset to *Modern (Clean Card)*.${business.customTemplateBg ? ' Your saved background is still available under *UPDATE TEMPLATE* (reply *CLEAR TEMPLATE ALL* to delete it).' : ''}`
       ),
     ]);
+  }
+
+  // SIGNATURE commands: UPDATE SIGNATURE, SIGN <Name>, CLEAR SIGNATURE
+  if (upper === 'UPDATE SIGNATURE') {
+    if (!isOwner) return finalize([textReply(sender, 'Only the business owner can update the signature.')]);
+    if (msg.imageBuffer && msg.imageBuffer.length > 0) {
+      try {
+        const processed = processSignatureImage(msg.imageBuffer, msg.imageMimeType);
+        await db.updateBusiness(business.id, {
+          signatureImage: processed.dataUri,
+          signatureText: null,
+          pendingAction: { type: 'none' },
+        });
+        const kb = Math.max(1, Math.round(processed.bytes / 1024));
+        return finalize([
+          textReply(
+            sender,
+            `✅ Signature photo saved for *${business.name}* (${kb} KB, transparent background)!`
+          ),
+        ]);
+      } catch (err) {
+        return finalize([
+          textReply(
+            sender,
+            `⚠️ Could not process that signature image (${(err as Error).message}). Please send a clear PNG or JPG photo.`
+          ),
+        ]);
+      }
+    }
+    await db.updateBusiness(business.id, { pendingAction: { type: 'update_signature' } });
+    return finalize([
+      textReply(
+        sender,
+        `Please send a clear photo of your signature written with a dark pen on plain white paper (or reply SIGN Your Name to generate a typed signature).`
+      ),
+    ]);
+  }
+
+  const signMatch = text.match(/^SIGN\s+(.+)$/i);
+  if (signMatch) {
+    if (!isOwner) return finalize([textReply(sender, 'Only the business owner can set the signature.')]);
+    const rawName = signMatch[1].trim();
+    const signatureText = rawName.slice(0, 32);
+    if (!signatureText) {
+      return finalize([textReply(sender, 'Please provide a name after *SIGN*, e.g. *SIGN Ada Obi*.')]);
+    }
+    await db.updateBusiness(business.id, {
+      signatureText,
+      signatureImage: null,
+      pendingAction: { type: 'none' },
+    });
+    return finalize([
+      textReply(
+        sender,
+        `✅ Typed script signature set to *"${signatureText}"* for *${business.name}*! Your next receipt will display it above Authorized Signature.`
+      ),
+    ]);
+  }
+
+  if (upper === 'CLEAR SIGNATURE' || upper === 'REMOVE SIGNATURE') {
+    if (!isOwner) return finalize([textReply(sender, 'Only the business owner can clear the signature.')]);
+    await db.updateBusiness(business.id, {
+      signatureImage: null,
+      signatureText: null,
+      pendingAction: { type: 'none' },
+    });
+    return finalize([textReply(sender, `✅ Signature cleared for *${business.name}*.`)]);
   }
 
   // UPDATE commands

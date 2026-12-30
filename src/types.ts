@@ -13,6 +13,7 @@ export type OnboardingStep =
   | 'currency'
   | 'footer'
   | 'bank'
+  | 'signature'
   | 'completed';
 
 export type TemplateKey = 'modern' | 'banner' | 'booklet' | 'thermal' | 'custom_bg';
@@ -27,6 +28,7 @@ export type PendingAction =
   | { type: 'update_color' }
   | { type: 'update_template' }
   | { type: 'upload_template' }
+  | { type: 'update_signature' }
   | { type: 'confirm_sale'; draft: ParsedSale };
 
 export interface Business {
@@ -45,6 +47,8 @@ export interface Business {
   accentColor: string;
   templateKey: TemplateKey;
   customTemplateBg: string | null;
+  signatureImage: string | null;
+  signatureText: string | null;
   bankName: string;
   accountNumber: string;
   accountName: string;

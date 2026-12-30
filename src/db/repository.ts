@@ -38,6 +38,8 @@ export interface UpdateBusinessInput {
   accentColor?: string;
   templateKey?: TemplateKey;
   customTemplateBg?: string | null;
+  signatureImage?: string | null;
+  signatureText?: string | null;
   bankName?: string;
   accountNumber?: string;
   accountName?: string;
