@@ -102,16 +102,41 @@ const el = (
   },
 });
 
+const MAX_CONCURRENT_RENDERS = 2;
+let activeRenders = 0;
+let peakConcurrentRenders = 0;
+const renderQueue: Array<() => void> = [];
+
+export function getRenderConcurrencyStats() {
+  return { max: MAX_CONCURRENT_RENDERS, active: activeRenders, queued: renderQueue.length, peak: peakConcurrentRenders };
+}
+
+async function withRenderLimit<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeRenders >= MAX_CONCURRENT_RENDERS) {
+    await new Promise<void>((resolve) => renderQueue.push(resolve));
+  }
+  activeRenders += 1;
+  if (activeRenders > peakConcurrentRenders) peakConcurrentRenders = activeRenders;
+  try {
+    return await fn();
+  } finally {
+    activeRenders -= 1;
+    const next = renderQueue.shift();
+    if (next) next();
+  }
+}
+
 export async function renderReceiptPng(
   receipt: Receipt,
   business: Business
 ): Promise<Buffer> {
-  const fonts = loadFonts();
-  const accent = /^#[0-9a-fA-F]{6}$/.test(business.accentColor)
-    ? business.accentColor
-    : '#0F766E';
-  const accentSoft = hexToTint(accent, 0.1);
-  const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
+  return withRenderLimit(async () => {
+    const fonts = loadFonts();
+    const accent = /^#[0-9a-fA-F]{6}$/.test(business.accentColor)
+      ? business.accentColor
+      : '#0F766E';
+    const accentSoft = hexToTint(accent, 0.1);
+    const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
 
   // Generate crisp inline SVG QR code data URI
   const qrDataUri = await QRCode.toDataURL(verifyUrl, {
@@ -952,4 +977,5 @@ export async function renderReceiptPng(
 
   const pngData = resvg.render();
   return Buffer.from(pngData.asPng());
+  });
 }

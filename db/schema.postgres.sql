@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   currency_symbol TEXT NOT NULL DEFAULT '₦',
   receipt_prefix TEXT NOT NULL DEFAULT 'RCP',
   next_receipt_seq INTEGER NOT NULL DEFAULT 1,
+  last_receipt_seq INTEGER NOT NULL DEFAULT 0,
   footer_note TEXT NOT NULL DEFAULT '',
   accent_color TEXT NOT NULL DEFAULT '#0F766E',
   bank_name TEXT NOT NULL DEFAULT '',
@@ -31,6 +32,8 @@ CREATE TABLE IF NOT EXISTS businesses (
 );
 
 -- Safe idempotent upgrades for existing deployments
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS last_receipt_seq INTEGER NOT NULL DEFAULT 0;
+UPDATE businesses SET last_receipt_seq = GREATEST(0, next_receipt_seq - 1) WHERE last_receipt_seq = 0 AND next_receipt_seq > 1;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS bank_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_number TEXT NOT NULL DEFAULT '';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_name TEXT NOT NULL DEFAULT '';
@@ -136,6 +139,12 @@ CREATE TABLE IF NOT EXISTS app_settings (
   value TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS processed_webhooks (
+  event_id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 
 -- Seed default pricing & quota rules (never overwrite admin edits)

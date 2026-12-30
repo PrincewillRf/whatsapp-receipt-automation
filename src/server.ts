@@ -33,7 +33,7 @@ async function start(): Promise<void> {
     express.json({
       limit: '8mb',
       verify: (req: RawBodyRequest, _res, buf) => {
-        req.rawBody = buf;
+        req.rawBody = Buffer.from(buf);
       },
     })
   );

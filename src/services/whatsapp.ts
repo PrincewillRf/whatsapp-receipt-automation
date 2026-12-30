@@ -22,20 +22,23 @@ function resolveCreds(channel?: WhatsAppChannelCredentials | null): WhatsAppChan
   return null;
 }
 
-export function verifyWhatsAppSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean {
-  if (!config.whatsapp.appSecret) return true; // skip only when app secret not configured
+export function verifyWhatsAppSignature(
+  rawBody: Buffer,
+  signatureHeader: string | undefined,
+  secret: string = config.whatsapp.appSecret
+): boolean {
+  if (!secret) return true; // skip only when app secret not configured
   if (!signatureHeader || !signatureHeader.startsWith('sha256=')) return false;
 
   const expected = `sha256=${crypto
-    .createHmac('sha256', config.whatsapp.appSecret)
+    .createHmac('sha256', secret)
     .update(rawBody)
     .digest('hex')}`;
 
-  try {
-    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signatureHeader));
-  } catch {
-    return false;
-  }
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(signatureHeader.trim().toLowerCase(), 'utf8');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
 
 function graphBaseUrl(phoneNumberId: string): string {

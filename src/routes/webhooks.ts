@@ -33,7 +33,10 @@ webhooksRouter.get('/whatsapp', (req, res) => {
 // Meta WhatsApp incoming message handler (dynamic multi-number routing)
 webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
   const signature = req.header('x-hub-signature-256');
-  if (req.rawBody && !verifyWhatsAppSignature(req.rawBody, signature)) {
+  if (
+    config.whatsapp.appSecret &&
+    (!req.rawBody || !verifyWhatsAppSignature(req.rawBody, signature))
+  ) {
     res.status(401).send('Invalid signature');
     return;
   }
@@ -49,6 +52,7 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
           metadata?: { phone_number_id?: string; display_phone_number?: string };
           contacts?: Array<{ profile?: { name?: string }; wa_id?: string }>;
           messages?: Array<{
+            id?: string;
             from: string;
             type: string;
             text?: { body?: string };
@@ -66,6 +70,11 @@ webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
         const contactName = value?.contacts?.[0]?.profile?.name;
 
         for (const message of value?.messages ?? []) {
+          if (message.id) {
+            const isNew = await db.claimWebhookEvent(message.id, 'whatsapp');
+            if (!isNew) continue;
+          }
+
           let imageBuffer: Buffer | undefined;
           let imageMimeType: string | undefined;
           let text = '';
@@ -129,6 +138,11 @@ webhooksRouter.post('/paystack', async (req: RawBodyRequest, res) => {
 
   if (event?.event === 'charge.success' && event.data?.reference) {
     const db = await getDb();
+    const isNew = await db.claimWebhookEvent(event.data.reference, 'paystack');
+    if (!isNew) {
+      res.sendStatus(200);
+      return;
+    }
     const result = await db.markPaymentSuccess(event.data.reference);
     if (result && result.applied) {
       const channelCreds = await resolveWhatsAppChannel(db);

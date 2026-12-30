@@ -32,10 +32,9 @@ import type {
 
 const { Pool } = pg;
 
-function startOfCurrentMonthIso(): string {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-}
+import { startOfMonthLagosIso } from '../utils/time.js';
+
+const startOfCurrentMonthIso = startOfMonthLagosIso;
 
 function generateId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
@@ -90,6 +89,7 @@ export class PostgresRepository implements DatabaseRepository {
       currencySymbol: String(row.currency_symbol),
       receiptPrefix: String(row.receipt_prefix),
       nextReceiptSeq: Number(row.next_receipt_seq),
+      lastReceiptSeq: Number(row.last_receipt_seq ?? Math.max(0, Number(row.next_receipt_seq ?? 1) - 1)),
       footerNote: String(row.footer_note),
       accentColor: String(row.accent_color),
       bankName: String(row.bank_name ?? ''),
@@ -433,7 +433,12 @@ export class PostgresRepository implements DatabaseRepository {
     try {
       await client.query('BEGIN');
       const bizRes = await client.query(
-        'UPDATE businesses SET next_receipt_seq = next_receipt_seq + 1, updated_at = NOW() WHERE id = $1 RETURNING receipt_prefix, next_receipt_seq - 1 AS seq',
+        `UPDATE businesses
+         SET last_receipt_seq = last_receipt_seq + 1,
+             next_receipt_seq = last_receipt_seq + 2,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING receipt_prefix, last_receipt_seq AS seq`,
         [input.businessId]
       );
       if (!bizRes.rows[0]) throw new Error(`Business not found: ${input.businessId}`);
@@ -494,7 +499,8 @@ export class PostgresRepository implements DatabaseRepository {
 
   async updateReceiptPayment(
     receiptId: string,
-    patch: UpdateReceiptPaymentInput
+    patch: UpdateReceiptPaymentInput,
+    businessId?: string
   ): Promise<Receipt | null> {
     const sets = ['amount_paid = $1', 'balance_due = $2', 'payment_status = $3'];
     const params: unknown[] = [patch.amountPaid, patch.balanceDue, patch.paymentStatus];
@@ -503,8 +509,13 @@ export class PostgresRepository implements DatabaseRepository {
       sets.push(`payment_method = $${params.length}`);
     }
     params.push(receiptId);
+    let whereClause = `WHERE id = $${params.length}`;
+    if (businessId) {
+      params.push(businessId);
+      whereClause += ` AND business_id = $${params.length}`;
+    }
     const res = await this.pool.query(
-      `UPDATE receipts SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`,
+      `UPDATE receipts SET ${sets.join(', ')} ${whereClause} RETURNING *`,
       params
     );
     return res.rows[0] ? this.mapReceipt(res.rows[0]) : null;
@@ -624,6 +635,18 @@ export class PostgresRepository implements DatabaseRepository {
       topItems: [...itemMap.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 5),
       byPaymentMethod: [...methodMap.values()].sort((a, b) => b.total - a.total),
     };
+  }
+
+  async claimWebhookEvent(eventId: string, source: 'whatsapp' | 'paystack'): Promise<boolean> {
+    const id = eventId.trim();
+    if (!id) return true;
+    const res = await this.pool.query(
+      `INSERT INTO processed_webhooks (event_id, source, created_at)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (event_id) DO NOTHING`,
+      [id, source, new Date().toISOString()]
+    );
+    return (res.rowCount ?? 0) > 0;
   }
 
   async createPayment(

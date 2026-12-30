@@ -42,10 +42,11 @@ import type {
   PurchaseType,
 } from '../types.js';
 
-/** Returns the ISO timestamp for the start of the current UTC calendar month. */
+import { startOfMonthLagosIso } from '../utils/time.js';
+
+/** Returns the UTC ISO timestamp for the start of the current Africa/Lagos (UTC+1) month. */
 export function startOfCurrentMonthIso(): string {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  return startOfMonthLagosIso();
 }
 
 /** Returns true if a business is on a paid subscription plan (`pro` or `enterprise`). */

@@ -32,27 +32,19 @@ import type {
 } from '../types.js';
 import { formatMoney, resolveCurrencyInput } from '../utils/currency.js';
 import { formatDisplayPhone, normalizePhone } from '../utils/phone.js';
+import {
+  startOfMonthLagosIso,
+  startOfTodayLagosIso,
+  startOfWeekLagosIso,
+} from '../utils/time.js';
 import { createBillingCheckout } from './billing.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
 import { sendModeBTemplateReceipt } from './whatsapp.js';
 
-function startOfTodayIso(): string {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
-}
-
-function startOfWeekIso(): string {
-  const now = new Date();
-  const day = now.getUTCDay();
-  const diff = now.getUTCDate() - day + (day === 0 ? -6 : 1);
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), diff)).toISOString();
-}
-
-function startOfMonthIso(): string {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-}
+const startOfTodayIso = startOfTodayLagosIso;
+const startOfWeekIso = startOfWeekLagosIso;
+const startOfMonthIso = startOfMonthLagosIso;
 
 export async function getBusinessQuota(
   db: DatabaseRepository,
@@ -932,12 +924,16 @@ export async function handleIncomingBotMessage(
       ? detectPaymentMethod(channelRaw).method
       : found.paymentMethod || 'Transfer';
 
-    const updated = await db.updateReceiptPayment(found.id, {
-      amountPaid: found.total,
-      balanceDue: 0,
-      paymentStatus: 'PAID',
-      paymentMethod,
-    });
+    const updated = await db.updateReceiptPayment(
+      found.id,
+      {
+        amountPaid: found.total,
+        balanceDue: 0,
+        paymentStatus: 'PAID',
+        paymentMethod,
+      },
+      business.id
+    );
     if (!updated) {
       return finalize([textReply(sender, `Could not update payment status for *${found.receiptNumber}*.`)]);
     }

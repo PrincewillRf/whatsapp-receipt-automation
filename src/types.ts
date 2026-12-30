@@ -36,6 +36,7 @@ export interface Business {
   currencySymbol: string;
   receiptPrefix: string;
   nextReceiptSeq: number;
+  lastReceiptSeq?: number;
   footerNote: string;
   accentColor: string;
   bankName: string;

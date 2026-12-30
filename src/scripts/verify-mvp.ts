@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -19,7 +20,15 @@ import {
   updateAppSettings,
 } from '../config/settings.js';
 import { SqliteRepository } from '../db/sqlite.js';
+import { verifyPaystackSignature } from '../services/billing.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
+import { getRenderConcurrencyStats, renderReceiptPng } from '../services/receiptRenderer.js';
+import { verifyWhatsAppSignature } from '../services/whatsapp.js';
+import {
+  startOfMonthLagosIso,
+  startOfTodayLagosIso,
+  startOfWeekLagosIso,
+} from '../utils/time.js';
 import {
   computePaymentBreakdown,
   parseNumberToken,
@@ -521,6 +530,129 @@ async function run() {
   assert.equal(r[0].receipt?.total, 115);
   fs.writeFileSync(path.join(tmpDir, 'sample-gbp-custom.png'), r[0].imageBuffer!);
   console.log(`✓ Custom GBP £ receipt rendered (${Math.round(r[0].imageBuffer!.length / 1024)} KB)`);
+
+  // 4. Phase 4 Security & Production Hardening Checks
+  // 4a. Webhook Idempotency (processed_webhooks)
+  assert.equal(await db.claimWebhookEvent('wamid.HBgLMjM0ODAz', 'whatsapp'), true);
+  assert.equal(await db.claimWebhookEvent('wamid.HBgLMjM0ODAz', 'whatsapp'), false);
+  assert.equal(await db.claimWebhookEvent('SLIP-TEST-REF-1', 'paystack'), true);
+  assert.equal(await db.claimWebhookEvent('SLIP-TEST-REF-1', 'paystack'), false);
+  console.log('✓ processed_webhooks deduplicates WhatsApp message IDs & Paystack references');
+
+  // 4b. Cryptographic Webhook Signature Verification
+  const rawPayload = Buffer.from(JSON.stringify({ hello: 'slipbot' }));
+  const waSecret = 'test_wa_app_secret';
+  const validWaSig = `sha256=${crypto.createHmac('sha256', waSecret).update(rawPayload).digest('hex')}`;
+  assert.equal(verifyWhatsAppSignature(rawPayload, validWaSig, waSecret), true);
+  assert.equal(verifyWhatsAppSignature(rawPayload, 'sha256=deadbeef', waSecret), false);
+  assert.equal(verifyWhatsAppSignature(rawPayload, undefined, waSecret), false);
+  assert.equal(verifyWhatsAppSignature(rawPayload, undefined, ''), true);
+
+  const psSecret = 'test_paystack_secret';
+  const validPsSig = crypto.createHmac('sha512', psSecret).update(rawPayload).digest('hex');
+  assert.equal(verifyPaystackSignature(rawPayload, validPsSig, psSecret), true);
+  assert.equal(verifyPaystackSignature(rawPayload, 'bad-sig', psSecret), false);
+  assert.equal(verifyPaystackSignature(rawPayload, undefined, psSecret), false);
+  assert.equal(verifyPaystackSignature(rawPayload, undefined, ''), true);
+  console.log('✓ HMAC-SHA256 (Meta) & HMAC-SHA512 (Paystack) signature verification work');
+
+  // 4c. Atomic receipt sequence numbering (concurrent owner + staff)
+  const beforeSeq = (await db.getBusinessById(biz.id))!.lastReceiptSeq ?? 0;
+  const concurrentReceipts = await Promise.all([
+    db.createReceipt({
+      businessId: biz.id,
+      createdByPhone: migratedOwner,
+      customerName: 'Owner Sale',
+      customerPhone: null,
+      items: [{ name: 'Item A', quantity: 1, unitPrice: 1000, lineTotal: 1000 }],
+      subtotal: 1000,
+      discount: 0,
+      deliveryFee: 0,
+      total: 1000,
+      amountPaid: 1000,
+      balanceDue: 0,
+      paymentStatus: 'PAID',
+      paymentMethod: 'Transfer',
+      currencyCode: 'NGN',
+      currencySymbol: '₦',
+      rawMessage: 'owner concurrent',
+      deliveryMode: 'mode_a',
+      showWatermark: false,
+    }),
+    db.createReceipt({
+      businessId: biz.id,
+      createdByPhone: '2348035556666',
+      customerName: 'Staff Sale',
+      customerPhone: null,
+      items: [{ name: 'Item B', quantity: 1, unitPrice: 2000, lineTotal: 2000 }],
+      subtotal: 2000,
+      discount: 0,
+      deliveryFee: 0,
+      total: 2000,
+      amountPaid: 2000,
+      balanceDue: 0,
+      paymentStatus: 'PAID',
+      paymentMethod: 'Cash',
+      currencyCode: 'NGN',
+      currencySymbol: '₦',
+      rawMessage: 'staff concurrent',
+      deliveryMode: 'mode_a',
+      showWatermark: false,
+    }),
+  ]);
+  const seqNumbers = new Set(concurrentReceipts.map((c) => c.receiptNumber));
+  assert.equal(seqNumbers.size, 2);
+  assert.equal((await db.getBusinessById(biz.id))!.lastReceiptSeq, beforeSeq + 2);
+  console.log('✓ Atomic last_receipt_seq prevents duplicate receipt numbers under concurrency');
+
+  // 4d. Strict tenant isolation for FIND, PAID, WAYBILL & updateReceiptPayment
+  const tenantB = await db.createBusiness({
+    ownerPhone: '2348077770000',
+    name: 'Tenant B Shop',
+    currencyCode: 'NGN',
+    currencySymbol: '₦',
+    receiptPrefix: 'TNB',
+    onboardingStep: 'completed',
+  });
+  const bizAReceipt = concurrentReceipts[0];
+  const findB = await send(tenantB.ownerPhone, `FIND ${bizAReceipt.receiptNumber}`);
+  assert.match(findB[0].text || '', /No receipt found/i);
+  const waybillB = await send(tenantB.ownerPhone, `WAYBILL ${bizAReceipt.receiptNumber}`);
+  assert.match(waybillB[0].text || '', /No receipt or invoice found/i);
+  const paidB = await send(tenantB.ownerPhone, `PAID ${bizAReceipt.receiptNumber} Cash`);
+  assert.match(paidB[0].text || '', /No invoice or receipt found/i);
+  assert.equal(
+    await db.updateReceiptPayment(
+      bizAReceipt.id,
+      { amountPaid: 0, balanceDue: bizAReceipt.total, paymentStatus: 'UNPAID' },
+      tenantB.id
+    ),
+    null
+  );
+  console.log('✓ Strict tenant isolation verified for FIND, WAYBILL, PAID & updateReceiptPayment');
+
+  // 4e. Africa/Lagos (UTC+1) timezone boundaries
+  // 2026-12-30T23:30:00Z == 2026-12-31T00:30:00+01:00 (WAT)
+  const lateUtc = new Date('2026-12-30T23:30:00.000Z');
+  assert.equal(startOfTodayLagosIso(lateUtc), '2026-12-30T23:00:00.000Z');
+  // 2026-12-01T00:30:00Z == 2026-12-01T01:30:00+01:00 (WAT)
+  assert.equal(startOfMonthLagosIso(new Date('2026-12-01T00:30:00.000Z')), '2026-11-30T23:00:00.000Z');
+  // 2026-12-27T23:30:00Z (Sunday UTC) == 2026-12-28T00:30:00+01:00 (Monday WAT)
+  assert.equal(startOfWeekLagosIso(new Date('2026-12-27T23:30:00.000Z')), '2026-12-27T23:00:00.000Z');
+  console.log('✓ Africa/Lagos (UTC+1) TODAY/WEEK/MONTH boundaries verified');
+
+  // 4f. Satori + Resvg concurrency limiter (max 2 concurrent renders)
+  const renderBiz = (await db.getBusinessById(biz.id))!;
+  const renderedBuffers = await Promise.all(
+    Array.from({ length: 4 }, () => renderReceiptPng(bizAReceipt, renderBiz))
+  );
+  assert.equal(renderedBuffers.length, 4);
+  assert.ok(renderedBuffers.every((b) => b.length > 10000));
+  const stats = getRenderConcurrencyStats();
+  assert.equal(stats.max, 2);
+  assert.equal(stats.active, 0);
+  assert.ok(stats.peak <= 2);
+  console.log(`✓ Render concurrency limiter verified (peak=${stats.peak}, max=${stats.max})`);
 
   await db.close();
   console.log('--- ALL CHECKS PASSED ---');

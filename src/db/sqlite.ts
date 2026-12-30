@@ -31,10 +31,9 @@ import type {
   UpdateWhatsAppChannelInput,
 } from './repository.js';
 
-function startOfCurrentMonthIso(): string {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-}
+import { startOfMonthLagosIso } from '../utils/time.js';
+
+const startOfCurrentMonthIso = startOfMonthLagosIso;
 
 function generateId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
@@ -75,6 +74,7 @@ export class SqliteRepository implements DatabaseRepository {
         currency_symbol TEXT NOT NULL DEFAULT '₦',
         receipt_prefix TEXT NOT NULL DEFAULT 'RCP',
         next_receipt_seq INTEGER NOT NULL DEFAULT 1,
+        last_receipt_seq INTEGER NOT NULL DEFAULT 0,
         footer_note TEXT NOT NULL DEFAULT '',
         accent_color TEXT NOT NULL DEFAULT '#0F766E',
         bank_name TEXT NOT NULL DEFAULT '',
@@ -181,9 +181,19 @@ export class SqliteRepository implements DatabaseRepository {
         description TEXT NOT NULL DEFAULT '',
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS processed_webhooks (
+        event_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
     `);
 
     // Safe column upgrades for pre-existing local SQLite databases
+    this.ensureColumn('businesses', 'last_receipt_seq', 'INTEGER NOT NULL DEFAULT 0');
+    this.db.exec(
+      'UPDATE businesses SET last_receipt_seq = MAX(0, next_receipt_seq - 1) WHERE last_receipt_seq = 0 AND next_receipt_seq > 1;'
+    );
     this.ensureColumn('businesses', 'receipt_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_used_this_month', 'INTEGER NOT NULL DEFAULT 0');
@@ -231,6 +241,7 @@ export class SqliteRepository implements DatabaseRepository {
       currencySymbol: String(row.currency_symbol),
       receiptPrefix: String(row.receipt_prefix),
       nextReceiptSeq: Number(row.next_receipt_seq),
+      lastReceiptSeq: Number(row.last_receipt_seq ?? Math.max(0, Number(row.next_receipt_seq ?? 1) - 1)),
       footerNote: String(row.footer_note),
       accentColor: String(row.accent_color),
       bankName: String(row.bank_name ?? ''),
@@ -628,23 +639,26 @@ export class SqliteRepository implements DatabaseRepository {
   async createReceipt(input: CreateReceiptInput): Promise<Receipt> {
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      const now = new Date().toISOString();
       const bizRow = this.db
-        .prepare('SELECT receipt_prefix, next_receipt_seq FROM businesses WHERE id = ?')
-        .get(input.businessId) as Record<string, unknown> | undefined;
+        .prepare(
+          `UPDATE businesses
+           SET last_receipt_seq = last_receipt_seq + 1,
+               next_receipt_seq = last_receipt_seq + 2,
+               updated_at = ?
+           WHERE id = ?
+           RETURNING receipt_prefix, last_receipt_seq`
+        )
+        .get(now, input.businessId) as Record<string, unknown> | undefined;
       if (!bizRow) {
         throw new Error(`Business not found: ${input.businessId}`);
       }
 
       const prefix = String(bizRow.receipt_prefix || 'RCP').toUpperCase();
-      const seq = Number(bizRow.next_receipt_seq || 1);
+      const seq = Number(bizRow.last_receipt_seq || 1);
       const receiptNumber = `${prefix}-${String(seq).padStart(4, '0')}`;
       const id = generateId('rcp');
       const verifyToken = generateVerifyToken();
-      const now = new Date().toISOString();
-
-      this.db
-        .prepare('UPDATE businesses SET next_receipt_seq = ?, updated_at = ? WHERE id = ?')
-        .run(seq + 1, now, input.businessId);
 
       this.db
         .prepare(
@@ -699,7 +713,8 @@ export class SqliteRepository implements DatabaseRepository {
 
   async updateReceiptPayment(
     receiptId: string,
-    patch: UpdateReceiptPaymentInput
+    patch: UpdateReceiptPaymentInput,
+    businessId?: string
   ): Promise<Receipt | null> {
     const sets = ['amount_paid = ?', 'balance_due = ?', 'payment_status = ?'];
     const params: Array<string | number> = [patch.amountPaid, patch.balanceDue, patch.paymentStatus];
@@ -708,7 +723,12 @@ export class SqliteRepository implements DatabaseRepository {
       params.push(patch.paymentMethod);
     }
     params.push(receiptId);
-    this.db.prepare(`UPDATE receipts SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    const whereClause = businessId ? 'WHERE id = ? AND business_id = ?' : 'WHERE id = ?';
+    if (businessId) params.push(businessId);
+    const res = this.db
+      .prepare(`UPDATE receipts SET ${sets.join(', ')} ${whereClause}`)
+      .run(...params);
+    if (Number(res.changes) === 0) return null;
     return this.getReceiptById(receiptId);
   }
 
@@ -830,6 +850,15 @@ export class SqliteRepository implements DatabaseRepository {
       topItems: [...itemMap.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 5),
       byPaymentMethod: [...methodMap.values()].sort((a, b) => b.total - a.total),
     };
+  }
+
+  async claimWebhookEvent(eventId: string, source: 'whatsapp' | 'paystack'): Promise<boolean> {
+    const id = eventId.trim();
+    if (!id) return true;
+    const res = this.db
+      .prepare('INSERT OR IGNORE INTO processed_webhooks (event_id, source, created_at) VALUES (?, ?, ?)')
+      .run(id, source, new Date().toISOString());
+    return Number(res.changes) > 0;
   }
 
   async createPayment(

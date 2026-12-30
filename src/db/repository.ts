@@ -125,10 +125,14 @@ export interface DatabaseRepository {
   removeStaff(businessId: string, phone: string): Promise<boolean>;
 
   // Receipts
-  /** Atomically increments next_receipt_seq on the business and inserts the receipt. */
+  /** Atomically increments last_receipt_seq on the business and inserts the receipt. */
   createReceipt(input: CreateReceiptInput): Promise<Receipt>;
   updateReceiptImagePath(receiptId: string, imagePath: string): Promise<void>;
-  updateReceiptPayment(receiptId: string, patch: UpdateReceiptPaymentInput): Promise<Receipt | null>;
+  updateReceiptPayment(
+    receiptId: string,
+    patch: UpdateReceiptPaymentInput,
+    businessId?: string
+  ): Promise<Receipt | null>;
   getReceiptById(id: string): Promise<Receipt | null>;
   getReceiptByVerifyToken(token: string): Promise<{ receipt: Receipt; business: Business } | null>;
   findReceiptByCode(receiptCode: string): Promise<{ receipt: Receipt; business: Business } | null>;
@@ -137,6 +141,10 @@ export interface DatabaseRepository {
   listAllReceipts(limit?: number): Promise<Array<Receipt & { businessName: string }>>;
   countReceiptsSince(businessId: string, isoSince: string): Promise<number>;
   getSalesSummary(businessId: string, isoSince: string): Promise<SalesSummary>;
+
+  // Webhook idempotency
+  /** Atomically records a webhook event ID. Returns true on first sight, false if duplicate. */
+  claimWebhookEvent(eventId: string, source: 'whatsapp' | 'paystack'): Promise<boolean>;
 
   // Billing / payments
   createPayment(input: Omit<PaymentRecord, 'id' | 'createdAt' | 'paidAt'>): Promise<PaymentRecord>;

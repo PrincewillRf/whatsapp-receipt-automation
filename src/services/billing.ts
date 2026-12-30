@@ -143,15 +143,19 @@ export function formatPaymentSuccessMessage(payment: PaymentRecord, business: Bu
   ].join('\n');
 }
 
-export function verifyPaystackSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean {
-  if (!isPaystackConfigured() || !signatureHeader) return false;
+export function verifyPaystackSignature(
+  rawBody: Buffer,
+  signatureHeader: string | undefined,
+  secret: string = config.paystack.secretKey
+): boolean {
+  if (!secret) return true; // skip only when Paystack secret is not configured
+  if (!signatureHeader) return false;
   const computed = crypto
-    .createHmac('sha512', config.paystack.secretKey)
+    .createHmac('sha512', secret)
     .update(rawBody)
     .digest('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(computed), Buffer.from(signatureHeader));
-  } catch {
-    return false;
-  }
+  const expectedBuf = Buffer.from(computed, 'utf8');
+  const actualBuf = Buffer.from(signatureHeader.trim().toLowerCase(), 'utf8');
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
 }
