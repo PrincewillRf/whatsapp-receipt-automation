@@ -21,12 +21,23 @@
     </div>
 
     <nav class="view-switch" role="tablist" aria-label="Workspace view">
-      <button id="tab-sim" class="switch-btn active" role="tab" aria-selected="true">WhatsApp Simulator</button>
-      <button id="tab-admin" class="switch-btn" role="tab" aria-selected="false">Owner Admin</button>
+      <button id="tab-sim" type="button" class="switch-btn active" role="tab" aria-selected="true">WhatsApp Simulator</button>
+      <button id="tab-admin" type="button" class="switch-btn" role="tab" aria-selected="false">Owner Admin</button>
     </nav>
   </header>
 
   <main class="shell">
+    <div id="admin-auth-banner" class="admin-auth-banner hidden" role="alert">
+      <div class="admin-auth-text">
+        <strong>Enter Admin Key</strong>
+        <span id="admin-auth-msg">Enter your <code>ADMIN_API_KEY</code> to unlock protected admin endpoints.</span>
+      </div>
+      <form id="admin-key-form" class="admin-auth-form">
+        <input id="admin-key-input" type="password" placeholder="ADMIN_API_KEY" autocomplete="off" />
+        <button id="admin-key-submit" type="submit" class="btn-small">Unlock</button>
+      </form>
+    </div>
+
     <!-- VIEW 1: WHATSAPP SIMULATOR -->
     <section id="view-sim" class="sim-layout">
       <aside class="sidebar">
@@ -34,7 +45,7 @@
           <div class="sidebar-label">Test New WhatsApp Number</div>
           <form id="new-phone-form" class="new-phone-row">
             <input id="new-phone-input" type="text" placeholder="0803 555 0199" autocomplete="off" />
-            <button type="submit" class="btn-small">Open</button>
+            <button id="open-phone-btn" type="button" class="btn-small">Open</button>
           </form>
         </div>
 

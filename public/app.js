@@ -1,12 +1,59 @@
+const ADMIN_KEY_STORAGE = 'slipbot_admin_key';
+
+function getStoredAdminKey() {
+  try {
+    return window.sessionStorage.getItem(ADMIN_KEY_STORAGE) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setStoredAdminKey(key) {
+  state.adminKey = key || '';
+  try {
+    if (state.adminKey) {
+      window.sessionStorage.setItem(ADMIN_KEY_STORAGE, state.adminKey);
+    } else {
+      window.sessionStorage.removeItem(ADMIN_KEY_STORAGE);
+    }
+  } catch {
+    // Ignore storage errors in private/restricted browsers
+  }
+}
+
 const state = {
   activePhone: '',
   accounts: [],
   currencies: [],
   adminData: null,
   lastReceiptCode: '',
+  adminKey: getStoredAdminKey(),
+  activeView: 'sim',
 };
 
 const $ = (id) => document.getElementById(id);
+
+function promptAdminKey(message = 'Enter your ADMIN_API_KEY to unlock protected admin endpoints.', focus = false) {
+  const banner = $('admin-auth-banner');
+  const msgEl = $('admin-auth-msg');
+  if (!banner) return;
+  if (msgEl) {
+    msgEl.textContent = message;
+  }
+  banner.classList.remove('hidden');
+  if (focus) {
+    const inp = $('admin-key-input');
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  }
+}
+
+function hideAdminAuthBanner() {
+  const banner = $('admin-auth-banner');
+  if (banner) banner.classList.add('hidden');
+}
 
 function esc(str) {
   return String(str ?? '')
@@ -70,13 +117,25 @@ async function api(url, opts = {}) {
   if (opts.body && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
+  if (state.adminKey && !headers['x-admin-key']) {
+    headers['x-admin-key'] = state.adminKey;
+  }
   const resp = await fetch(url, {
     ...opts,
     headers,
   });
   if (!resp.ok) {
-    const err = await resp.json().catch(() => ({ error: resp.statusText }));
-    throw new Error(err.error || `Request failed (${resp.status})`);
+    const errBody = await resp.json().catch(() => ({ error: resp.statusText }));
+    const err = new Error(errBody.error || `Request failed (${resp.status})`);
+    err.status = resp.status;
+    if (resp.status === 401) {
+      promptAdminKey(
+        state.adminKey
+          ? 'Invalid ADMIN_API_KEY. Please re-enter it to unlock.'
+          : 'Enter your ADMIN_API_KEY to unlock protected admin endpoints.'
+      );
+    }
+    throw err;
   }
   return resp.json();
 }
@@ -93,6 +152,7 @@ async function loadHealth() {
 
 // View Switcher
 function switchView(view) {
+  state.activeView = view;
   const isSim = view === 'sim';
   $('tab-sim').classList.toggle('active', isSim);
   $('tab-sim').setAttribute('aria-selected', String(isSim));
@@ -101,10 +161,24 @@ function switchView(view) {
   $('view-sim').classList.toggle('hidden', !isSim);
   $('view-admin').classList.toggle('hidden', isSim);
   if (!isSim) {
-    loadAdminOverview();
+    loadAdminOverview().catch((err) => {
+      if (err?.status !== 401) {
+        toast(`Failed to load admin overview: ${err.message}`);
+      }
+    });
   } else {
-    loadAccounts();
-    if (state.activePhone) loadMessages(state.activePhone);
+    loadAccounts().catch((err) => {
+      if (err?.status !== 401) {
+        toast(`Failed to load accounts: ${err.message}`);
+      }
+    });
+    if (state.activePhone) {
+      loadMessages(state.activePhone).catch((err) => {
+        if (err?.status !== 401) {
+          toast(`Failed to load messages: ${err.message}`);
+        }
+      });
+    }
   }
 }
 
@@ -679,21 +753,72 @@ function openMigrateModal(biz) {
   setTimeout(() => $('migrate-new-phone').focus(), 20);
 }
 
+async function retryProtectedLoads() {
+  const tasks = [loadCurrencies(), loadAccounts()];
+  if (state.activeView === 'admin') {
+    tasks.push(loadAdminOverview());
+  }
+  await Promise.all(tasks);
+  if (state.activeView === 'sim' && state.activePhone) {
+    await loadMessages(state.activePhone);
+  }
+}
+
 // Wire Events
 document.addEventListener('DOMContentLoaded', async () => {
-  await Promise.all([loadHealth(), loadCurrencies(), loadAccounts()]);
-
+  // Attach all UI event listeners FIRST so controls always work even if protected endpoints return 401.
   $('tab-sim').addEventListener('click', () => switchView('sim'));
   $('tab-admin').addEventListener('click', () => switchView('admin'));
 
-  $('new-phone-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
+  const openPhoneFromInput = async (e) => {
+    if (e) e.preventDefault();
     const val = $('new-phone-input').value.trim();
-    if (!val) return;
+    if (!val) {
+      $('new-phone-input').focus();
+      return;
+    }
     $('new-phone-input').value = '';
-    await selectPhone(val);
-    $('chat-input').focus();
-  });
+    try {
+      await selectPhone(val);
+      $('chat-input').focus();
+    } catch (err) {
+      if (err?.status !== 401) {
+        toast(`Failed to open chat: ${err.message}`);
+      }
+    }
+  };
+  $('new-phone-form').addEventListener('submit', openPhoneFromInput);
+  const openPhoneBtn = $('open-phone-btn');
+  if (openPhoneBtn) {
+    openPhoneBtn.addEventListener('click', openPhoneFromInput);
+  }
+
+  const adminKeyForm = $('admin-key-form');
+  if (adminKeyForm) {
+    adminKeyForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = $('admin-key-input');
+      const key = (input?.value || '').trim();
+      if (!key) {
+        promptAdminKey('Please enter your ADMIN_API_KEY.', true);
+        return;
+      }
+      setStoredAdminKey(key);
+      try {
+        await retryProtectedLoads();
+        hideAdminAuthBanner();
+        if (input) input.value = '';
+        toast('Admin access unlocked.');
+      } catch (err) {
+        if (err?.status === 401) {
+          setStoredAdminKey('');
+          promptAdminKey('Invalid ADMIN_API_KEY. Please try again.', true);
+        } else {
+          toast(`Failed to unlock: ${err.message}`);
+        }
+      }
+    });
+  }
 
   $('chat-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -764,15 +889,27 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   $('clear-chat-btn').addEventListener('click', async () => {
     if (!state.activePhone) return;
-    await api('/api/sim/clear', {
-      method: 'POST',
-      body: JSON.stringify({ phone: state.activePhone }),
-    });
-    await loadMessages(state.activePhone);
-    toast('Chat transcript cleared');
+    try {
+      await api('/api/sim/clear', {
+        method: 'POST',
+        body: JSON.stringify({ phone: state.activePhone }),
+      });
+      await loadMessages(state.activePhone);
+      toast('Chat transcript cleared');
+    } catch (err) {
+      if (err?.status !== 401) {
+        toast(`Failed to clear chat: ${err.message}`);
+      }
+    }
   });
 
-  $('refresh-admin-btn').addEventListener('click', loadAdminOverview);
+  $('refresh-admin-btn').addEventListener('click', () => {
+    loadAdminOverview().catch((err) => {
+      if (err?.status !== 401) {
+        toast(`Failed to refresh admin: ${err.message}`);
+      }
+    });
+  });
 
   $('edit-currency-preset').addEventListener('change', (e) => {
     const val = e.target.value;
@@ -914,4 +1051,32 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('edit-modal').addEventListener('click', (e) => {
     if (e.target === $('edit-modal')) closeEdit();
   });
+
+  // Initial data fetches run AFTER all handlers are wired, with graceful 401 handling.
+  try {
+    const results = await Promise.all([
+      loadHealth().catch((err) => err),
+      loadCurrencies().catch((err) => err),
+      loadAccounts().catch((err) => err),
+    ]);
+    const unauthorized = results.find((r) => r && r.status === 401);
+    if (unauthorized) {
+      promptAdminKey(
+        state.adminKey
+          ? 'Invalid ADMIN_API_KEY. Please re-enter it to unlock.'
+          : 'Enter your ADMIN_API_KEY to unlock protected admin endpoints.'
+      );
+    } else {
+      const failed = results.find((r) => r instanceof Error);
+      if (failed) {
+        console.warn('Startup fetch warning:', failed);
+      }
+    }
+  } catch (err) {
+    if (err?.status === 401) {
+      promptAdminKey('Enter your ADMIN_API_KEY to unlock protected admin endpoints.');
+    } else {
+      console.warn('Startup load failed:', err);
+    }
+  }
 });

@@ -83,7 +83,7 @@ npm test
 2. **Hosting:** Deploy this repo to **Render** (`render.yaml` included), **Railway**, or **Fly.io** (uses `Dockerfile`, runs comfortably on 512MB RAM).
 3. **WhatsApp Cloud API:** Point Meta webhook to `https://your-domain/webhooks/whatsapp`, set `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, and `WHATSAPP_APP_SECRET`. On first boot, the env number auto-seeds into `whatsapp_channels` as the default active line; add or rotate lines anytime from the Owner Admin UI.
 4. **Paystack Billing:** Set `PAYSTACK_SECRET_KEY` and point Paystack webhook to `https://your-domain/webhooks/paystack`.
-5. **Protect Admin API:** Set `ADMIN_API_KEY` in production.
+5. **Protect Admin API:** Set `ADMIN_API_KEY` in production. The web UI attaches all navigation/simulator handlers before fetching protected `/api/admin/*` endpoints and displays an inline **Enter Admin Key** unlock prompt on `401 Unauthorized` (sent via the `x-admin-key` header and stored only in `sessionStorage` for the current tab).
 
 ## Supported WhatsApp Commands
 
