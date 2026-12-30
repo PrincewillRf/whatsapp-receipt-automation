@@ -1,3 +1,20 @@
+-- ============================================================================
+-- ⚠️ Production Data Safety & Schema Migration Rules (Read Before Editing)
+-- ============================================================================
+-- 1. Never Drop, Truncate, or Reset Production Tables: Never use DROP TABLE,
+--    TRUNCATE, or destructive column rewrites here or in startup migrations.
+--    All changes must be additive and idempotent (ADD COLUMN IF NOT EXISTS
+--    with safe defaults) so live vendor accounts, credit balances, logos,
+--    signatures, and receipt history are never lost.
+-- 2. Never Break Existing Receipt Verification URLs (/v/:receiptCode): Never
+--    alter/remove GET /v/:receiptCode or invalidate legacy receipt codes.
+-- 3. Always Require DATABASE_URL in Production: Never fall back to ephemeral
+--    local SQLite when NODE_ENV=production; keep DATABASE_URL pointed to
+--    persistent PostgreSQL (Supabase/Neon).
+-- 4. Preserve Webhook Idempotency & Atomic Sequences: Never remove
+--    processed_webhooks deduplication or atomic last_receipt_seq increments.
+-- ============================================================================
+
 -- SlipBot PostgreSQL Schema (Supabase / Neon / Railway Free Tier)
 -- Auto-applied when DATABASE_URL is set, or run manually in Supabase SQL Editor.
 

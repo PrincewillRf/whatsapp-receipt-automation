@@ -2,6 +2,15 @@
 
 A single centralized backend that lets **WhatsApp-first businesses** generate crisp, branded **PNG receipts** simply by texting a sale — zero websites, zero apps, zero dashboards for your customers.
 
+## ⚠️ Production Data Safety & Schema Migration Rules (Read Before Editing)
+
+Future developers and AI coding assistants **MUST NOT** violate the following rules in production:
+
+1. **Never Drop, Truncate, or Reset Production Tables:** Never use `DROP TABLE`, `TRUNCATE`, or destructive column rewrites in `db/schema.postgres.sql` or startup migrations. All schema changes must be additive and idempotent (`ADD COLUMN IF NOT EXISTS` with safe defaults) so live vendor accounts, credit balances, logos, signatures, and receipt history are never lost.
+2. **Never Break Existing Receipt Verification URLs (`/v/:receiptCode`):** Never alter or remove the `GET /v/:receiptCode` route or invalidate legacy receipt code formats, as QR codes already generated and shared by vendors must remain verifiable indefinitely.
+3. **Always Require `DATABASE_URL` in Production:** Never fall back to ephemeral local SQLite storage when `NODE_ENV=production`; keep `DATABASE_URL` pointed to the persistent PostgreSQL database (Supabase/Neon) so container restarts never wipe data.
+4. **Preserve Webhook Idempotency & Atomic Sequences:** Never remove `processed_webhooks` deduplication or atomic `last_receipt_seq` increments, as retries from Meta or Paystack will otherwise duplicate receipts or wallet credits.
+
 ## Why This Stack? (Free Tier → Easy Scale)
 
 | Layer | Choice | Why |
