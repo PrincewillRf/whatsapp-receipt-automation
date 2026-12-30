@@ -113,6 +113,8 @@ export interface ReceiptItem {
   lineTotal: number;
 }
 
+export type PaymentStatus = 'PAID' | 'PART_PAID' | 'UNPAID';
+
 export interface Receipt {
   id: string;
   businessId: string;
@@ -126,6 +128,9 @@ export interface Receipt {
   discount: number;
   deliveryFee: number;
   total: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentStatus: PaymentStatus;
   paymentMethod: string;
   currencyCode: string;
   currencySymbol: string;
@@ -169,6 +174,12 @@ export interface ParsedSale {
   discount: number;
   deliveryFee: number;
   paymentMethod: string;
+  /** Explicit deposit / part-payment / paid amount parsed from message, if any. */
+  amountPaid: number | null;
+  /** Explicit remaining balance parsed from message, if any. */
+  balanceDue: number | null;
+  /** True when message indicates unpaid/credit sale with no payment received yet. */
+  isUnpaidHint?: boolean;
   confidence: 'high' | 'medium' | 'low';
   missingFields: string[];
   notes?: string;
@@ -199,6 +210,9 @@ export interface OutgoingBotReply {
     verifyUrl: string;
     imageUrl: string;
     total: number;
+    amountPaid?: number;
+    balanceDue?: number;
+    paymentStatus?: PaymentStatus;
     currencySymbol: string;
     currencyCode: string;
     showWatermark: boolean;

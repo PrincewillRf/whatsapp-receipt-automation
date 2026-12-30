@@ -54,6 +54,9 @@ CREATE TABLE IF NOT EXISTS receipts (
   discount NUMERIC(14, 2) NOT NULL DEFAULT 0,
   delivery_fee NUMERIC(14, 2) NOT NULL DEFAULT 0,
   total NUMERIC(14, 2) NOT NULL,
+  amount_paid NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  balance_due NUMERIC(14, 2) NOT NULL DEFAULT 0,
+  payment_status TEXT NOT NULL DEFAULT 'PAID',
   payment_method TEXT NOT NULL DEFAULT 'Transfer',
   currency_code TEXT NOT NULL,
   currency_symbol TEXT NOT NULL,
@@ -64,6 +67,11 @@ CREATE TABLE IF NOT EXISTS receipts (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE(business_id, receipt_number)
 );
+
+-- Safe idempotent upgrades for existing deployments
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS amount_paid NUMERIC(14, 2) NOT NULL DEFAULT 0;
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS balance_due NUMERIC(14, 2) NOT NULL DEFAULT 0;
+ALTER TABLE receipts ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'PAID';
 
 CREATE INDEX IF NOT EXISTS idx_receipts_business_created
   ON receipts(business_id, created_at DESC);

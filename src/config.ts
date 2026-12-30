@@ -40,9 +40,9 @@ export const config = {
     apiVersion: process.env.WHATSAPP_API_VERSION || 'v21.0',
   },
 
-  // Optional AI parser fallback
+  // Optional AI parser fallback (disabled by default when OPENAI_API_KEY is blank/unset)
   openai: {
-    apiKey: process.env.OPENAI_API_KEY || '',
+    apiKey: (process.env.OPENAI_API_KEY || '').trim(),
     model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
   },
 

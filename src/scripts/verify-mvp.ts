@@ -13,12 +13,18 @@ import {
 } from '../config/settings.js';
 import { SqliteRepository } from '../db/sqlite.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
-import { parseSaleMessageDeterministic } from '../services/parser.js';
+import {
+  computePaymentBreakdown,
+  parseNumberToken,
+  parseSaleMessage,
+  parseSaleMessageDeterministic,
+  UNPARSEABLE_SALE_HINT,
+} from '../parser/index.js';
 
 async function run() {
-  console.log('--- SlipBot MVP + Phase 1 Verification Suite ---');
+  console.log('--- SlipBot MVP + Phase 1 + Phase 2 Verification Suite ---');
 
-  // 1. Parser Tests
+  // 1. Parser Tests (Phase 1 baseline updated for Phase 2 normalization)
   const p1 = parseSaleMessageDeterministic(
     'Paid! Ada Obi bought 2x Sneakers at 25,000 each and 1x Socks at 3,000. Transfer confirmed.'
   );
@@ -28,7 +34,7 @@ async function run() {
   assert.equal(p1.items[0].unitPrice, 25000);
   assert.equal(p1.items[0].lineTotal, 50000);
   assert.equal(p1.items[1].lineTotal, 3000);
-  assert.equal(p1.paymentMethod, 'Bank Transfer');
+  assert.equal(p1.paymentMethod, 'Transfer');
   assert.equal(p1.confidence, 'high');
   console.log('✓ Parser Test 1 (classic Nigerian WhatsApp sentence)');
 
@@ -36,12 +42,15 @@ async function run() {
     'Tunde - 2 sneakers @ 25k, 1 socks 3k, delivery 2500, discount 1000, cash'
   );
   assert.equal(p2.customerName, 'Tunde');
-  assert.equal(p2.items.length, 2);
+  assert.equal(p2.items.length, 3); // 2 sneakers + 1 socks + 1x Delivery auto-item
   assert.equal(p2.items[0].unitPrice, 25000);
-  assert.equal(p2.deliveryFee, 2500);
+  assert.equal(p2.items[2].name, 'Delivery');
+  assert.equal(p2.items[2].quantity, 1);
+  assert.equal(p2.items[2].lineTotal, 2500);
+  assert.equal(p2.deliveryFee, 0);
   assert.equal(p2.discount, 1000);
   assert.equal(p2.paymentMethod, 'Cash');
-  console.log('✓ Parser Test 2 (shorthand k + delivery + discount + cash)');
+  console.log('✓ Parser Test 2 (shorthand k + delivery auto-item + discount + cash)');
 
   const p3 = parseSaleMessageDeterministic('Paid! Ada bought Sneakers');
   assert.equal(p3.items.length, 0);
@@ -56,6 +65,118 @@ async function run() {
   assert.equal(p4.items[0].unitPrice, 1450000);
   assert.equal(p4.paymentMethod, 'POS');
   console.log('✓ Parser Test 4 (customer phone + high-value Naira + POS)');
+
+  // 1b. Phase 2 Nigerian Shorthand, Fintech Channels, Delivery Auto-Items, Part-Payment & Multi-line Paste
+  assert.equal(parseNumberToken('25k'), 25000);
+  assert.equal(parseNumberToken('3.5k'), 3500);
+  assert.equal(parseNumberToken('1.2m'), 1200000);
+  assert.equal(parseNumberToken('₦1,450,000'), 1450000);
+  console.log('✓ Parser Test 5 (k/m suffix shorthand: 25k, 3.5k, 1.2m)');
+
+  const pUnit = parseSaleMessageDeterministic('2x sneakers at 25k each');
+  assert.equal(pUnit.items[0].quantity, 2);
+  assert.equal(pUnit.items[0].unitPrice, 25000);
+  assert.equal(pUnit.items[0].lineTotal, 50000);
+
+  const pAt = parseSaleMessageDeterministic('2 sneakers @ 25k');
+  assert.equal(pAt.items[0].quantity, 2);
+  assert.equal(pAt.items[0].unitPrice, 25000);
+  assert.equal(pAt.items[0].lineTotal, 50000);
+
+  const pTotal = parseSaleMessageDeterministic('2 sneakers 50k total');
+  assert.equal(pTotal.items[0].quantity, 2);
+  assert.equal(pTotal.items[0].unitPrice, 25000);
+  assert.equal(pTotal.items[0].lineTotal, 50000);
+
+  const pFor = parseSaleMessageDeterministic('2 sneakers for 50k');
+  assert.equal(pFor.items[0].quantity, 2);
+  assert.equal(pFor.items[0].unitPrice, 25000);
+  assert.equal(pFor.items[0].lineTotal, 50000);
+  console.log('✓ Parser Test 6 (unit vs. total pricing rules)');
+
+  assert.equal(parseSaleMessageDeterministic('1x Bag 20k via opay').paymentMethod, 'OPay');
+  assert.equal(parseSaleMessageDeterministic('1x Bag 20k palmpay').paymentMethod, 'PalmPay');
+  assert.equal(parseSaleMessageDeterministic('1x Bag 20k moniepoint').paymentMethod, 'Moniepoint');
+  assert.equal(parseSaleMessageDeterministic('1x Bag 20k kuda').paymentMethod, 'Kuda');
+  assert.equal(parseSaleMessageDeterministic('1x Bag 20k usdt').paymentMethod, 'USDT');
+  assert.equal(parseSaleMessageDeterministic('1x Bag 20k paid').paymentMethod, 'Transfer');
+  console.log('✓ Parser Test 7 (Nigerian fintech payment channels + default Transfer)');
+
+  const pLog = parseSaleMessageDeterministic(
+    '1x Wig 40k, delivery 3500, waybill 4k, dispatch 2k, rider 1.5k, gig 4.5k, park 2k'
+  );
+  assert.equal(pLog.items.length, 7);
+  assert.equal(pLog.deliveryFee, 0);
+  const logSubtotal = pLog.items.reduce((sum, i) => sum + i.lineTotal, 0);
+  assert.equal(logSubtotal, 40000 + 3500 + 4000 + 2000 + 1500 + 4500 + 2000);
+  console.log('✓ Parser Test 8 (logistics auto-items: delivery, waybill, dispatch, rider, gig, park)');
+
+  const pDep = parseSaleMessageDeterministic('Sold 1x Bag - 80k, deposit 50k, bal 30k via Moniepoint');
+  assert.equal(pDep.items[0].lineTotal, 80000);
+  assert.equal(pDep.paymentMethod, 'Moniepoint');
+  const bDep = computePaymentBreakdown(80000, pDep);
+  assert.equal(bDep.amountPaid, 50000);
+  assert.equal(bDep.balanceDue, 30000);
+  assert.equal(bDep.paymentStatus, 'PART_PAID');
+
+  const pPart = parseSaleMessageDeterministic('1x Laptop 1.2m, part payment 500k, remaining 700k, OPay');
+  assert.equal(pPart.items[0].lineTotal, 1200000);
+  assert.equal(pPart.paymentMethod, 'OPay');
+  const bPart = computePaymentBreakdown(1200000, pPart);
+  assert.equal(bPart.amountPaid, 500000);
+  assert.equal(bPart.balanceDue, 700000);
+  assert.equal(bPart.paymentStatus, 'PART_PAID');
+
+  const pPaidAmt = parseSaleMessageDeterministic('2 sneakers @ 25k, paid 30k, balance 20k');
+  const bPaidAmt = computePaymentBreakdown(50000, pPaidAmt);
+  assert.equal(bPaidAmt.amountPaid, 30000);
+  assert.equal(bPaidAmt.balanceDue, 20000);
+  assert.equal(bPaidAmt.paymentStatus, 'PART_PAID');
+  console.log('✓ Parser Test 9 (deposit, part payment, paid, balance/bal/remaining tracking)');
+
+  const pMulti = parseSaleMessageDeterministic(
+    [
+      'Name: Ada Obi',
+      'Phone: +234 803 123 4567',
+      'Order:',
+      'Item: 2x Sneakers at 25k each',
+      'Item: 1x Socks 3.5k',
+      'Delivery: 3500',
+      'Total: 57,000',
+      'OPay',
+      'Deposit: 30k',
+    ].join('\n')
+  );
+  assert.equal(pMulti.customerName, 'Ada Obi');
+  assert.equal(pMulti.customerPhone, '2348031234567');
+  assert.equal(pMulti.items.length, 3);
+  assert.equal(pMulti.paymentMethod, 'OPay');
+  assert.equal(pMulti.confidence, 'high');
+  const multiTotal = pMulti.items.reduce((s, i) => s + i.lineTotal, 0);
+  assert.equal(multiTotal, 57000);
+  const bMulti = computePaymentBreakdown(multiTotal, pMulti);
+  assert.equal(bMulti.amountPaid, 30000);
+  assert.equal(bMulti.balanceDue, 27000);
+  assert.equal(bMulti.paymentStatus, 'PART_PAID');
+  assert.equal(parseSaleMessageDeterministic('Customer: Emeka\nPhone: 2348031234567\n1x Cap 5k').customerPhone, '2348031234567');
+  console.log('✓ Parser Test 10 (multi-line pasted order labels + NG phone normalization)');
+
+  // Zero-OpenAI check: ensure parseSaleMessage never calls fetch when OPENAI_API_KEY is unset
+  const origFetch = globalThis.fetch;
+  let fetchCalled = false;
+  globalThis.fetch = (async () => {
+    fetchCalled = true;
+    throw new Error('fetch should not be called when OPENAI_API_KEY is unset');
+  }) as typeof fetch;
+  try {
+    const res = await parseSaleMessage('Paid! Ada bought Sneakers');
+    assert.equal(res.items.length, 0);
+    assert.equal(fetchCalled, false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+  assert.equal(UNPARSEABLE_SALE_HINT.split('\n').length, 2);
+  console.log('✓ Parser Test 11 (zero-OpenAI deterministic fallback + 2-line hint)');
 
   // 2. End-to-End Multi-Tenant Bot Flow on Isolated Test DB
   const tmpDir = path.resolve(process.cwd(), 'data/verify');
@@ -271,6 +392,40 @@ async function run() {
   r = await send(migratedOwner, 'PLAN');
   assert.match(r[0].text || '', /Ada Kicks Test/i);
   console.log('✓ Owner phone migration preserves business profile, credits, and receipt history');
+
+  r = await send(migratedOwner, 'Paid! Ada bought Sneakers');
+  assert.equal(r[0].type, 'text');
+  assert.equal((r[0].text || '').split('\n').length, 2);
+  console.log('✓ Bot returns friendly 2-line hint for unparseable sale');
+
+  // Part-payment receipt stored in SQLite and rendered with PART PAYMENT amber badge
+  r = await send(
+    migratedOwner,
+    [
+      'Customer: Kemi Ade',
+      'Phone: 0803 777 8888',
+      'Order:',
+      '2x Heels @ 25k',
+      'Waybill: 4k',
+      'Moniepoint',
+      'Deposit: 30k',
+    ].join('\n')
+  );
+  assert.equal(r[0].type, 'image');
+  assert.equal(r[0].receipt?.total, 54000);
+  assert.equal(r[0].receipt?.amountPaid, 30000);
+  assert.equal(r[0].receipt?.balanceDue, 24000);
+  assert.equal(r[0].receipt?.paymentStatus, 'PART_PAID');
+  const storedPart = await db.getReceiptById(r[0].receipt!.id);
+  assert.equal(storedPart?.amountPaid, 30000);
+  assert.equal(storedPart?.balanceDue, 24000);
+  assert.equal(storedPart?.paymentStatus, 'PART_PAID');
+  assert.equal(storedPart?.paymentMethod, 'Moniepoint');
+  assert.equal(storedPart?.customerPhone, '2348037778888');
+  assert.match(r[0].caption || '', /PART PAYMENT/i);
+  assert.ok(r[0].imageBuffer && r[0].imageBuffer.length > 10000);
+  fs.writeFileSync(path.join(tmpDir, 'sample-part-payment.png'), r[0].imageBuffer!);
+  console.log(`✓ Part-payment receipt saved & rendered (${Math.round(r[0].imageBuffer!.length / 1024)} KB)`);
 
   // Custom currency override (GBP £)
   await db.updateBusiness(biz.id, {

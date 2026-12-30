@@ -10,6 +10,7 @@ import type {
   OnboardingStep,
   PaymentMetadata,
   PaymentRecord,
+  PaymentStatus,
   PendingAction,
   PlanTier,
   PurchaseType,
@@ -122,6 +123,18 @@ export class PostgresRepository implements DatabaseRepository {
       ? (rawItems as ReceiptItem[])
       : JSON.parse(String(rawItems || '[]'));
 
+    const total = Number(row.total);
+    const rawStatus = String(row.payment_status || 'PAID') as PaymentStatus;
+    const paymentStatus: PaymentStatus =
+      rawStatus === 'PART_PAID' || rawStatus === 'UNPAID' || rawStatus === 'PAID'
+        ? rawStatus
+        : 'PAID';
+    const rawPaid = row.amount_paid == null ? (paymentStatus === 'PAID' ? total : 0) : Number(row.amount_paid);
+    const rawBalance =
+      row.balance_due == null ? Math.max(0, total - rawPaid) : Number(row.balance_due);
+    const amountPaid =
+      paymentStatus === 'PAID' && rawPaid === 0 && rawBalance === 0 && total > 0 ? total : rawPaid;
+
     return {
       id: String(row.id),
       businessId: String(row.business_id),
@@ -134,7 +147,10 @@ export class PostgresRepository implements DatabaseRepository {
       subtotal: Number(row.subtotal),
       discount: Number(row.discount),
       deliveryFee: Number(row.delivery_fee),
-      total: Number(row.total),
+      total,
+      amountPaid,
+      balanceDue: rawBalance,
+      paymentStatus,
       paymentMethod: String(row.payment_method),
       currencyCode: String(row.currency_code),
       currencySymbol: String(row.currency_symbol),
@@ -425,9 +441,10 @@ export class PostgresRepository implements DatabaseRepository {
         `INSERT INTO receipts (
           id, business_id, receipt_number, verify_token, created_by_phone,
           customer_name, customer_phone, items_json, subtotal, discount, delivery_fee, total,
+          amount_paid, balance_due, payment_status,
           payment_method, currency_code, currency_symbol, raw_message,
           delivery_mode, show_watermark, image_path
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
         RETURNING *`,
         [
           id,
@@ -442,6 +459,9 @@ export class PostgresRepository implements DatabaseRepository {
           input.discount,
           input.deliveryFee,
           input.total,
+          input.amountPaid,
+          input.balanceDue,
+          input.paymentStatus,
           input.paymentMethod,
           input.currencyCode,
           input.currencySymbol,

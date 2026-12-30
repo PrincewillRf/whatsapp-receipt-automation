@@ -18,7 +18,12 @@ import type {
 import { formatMoney, resolveCurrencyInput } from '../utils/currency.js';
 import { formatDisplayPhone, normalizePhone } from '../utils/phone.js';
 import { createBillingCheckout } from './billing.js';
-import { looksLikeSaleMessage, parseSaleMessage } from './parser.js';
+import {
+  computePaymentBreakdown,
+  looksLikeSaleMessage,
+  parseSaleMessage,
+  UNPARSEABLE_SALE_HINT,
+} from '../parser/index.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
 import { sendModeBTemplateReceipt } from './whatsapp.js';
@@ -103,8 +108,14 @@ function buildReceiptCaption(
 ): string {
   const totalStr = formatMoney(receipt.total, receipt.currencySymbol, receipt.currencyCode);
   const verifyUrl = `${config.publicBaseUrl}/verify/${receipt.verifyToken}`;
+  const statusTag =
+    receipt.paymentStatus === 'PART_PAID'
+      ? ` · PART PAYMENT (Paid: ${formatMoney(receipt.amountPaid, receipt.currencySymbol, receipt.currencyCode)}, Bal: ${formatMoney(receipt.balanceDue, receipt.currencySymbol, receipt.currencyCode)})`
+      : receipt.paymentStatus === 'UNPAID'
+      ? ` · UNPAID (Due: ${formatMoney(receipt.balanceDue, receipt.currencySymbol, receipt.currencyCode)})`
+      : '';
   const lines = [
-    `✅ *${receipt.receiptNumber}* issued for *${receipt.customerName}* — *${totalStr}* (${receipt.paymentMethod})`,
+    `✅ *${receipt.receiptNumber}* issued for *${receipt.customerName}* — *${totalStr}* (${receipt.paymentMethod})${statusTag}`,
     `Verify: ${verifyUrl}`,
   ];
 
@@ -182,6 +193,7 @@ async function generateAndDeliverReceipt(
   const discount = Math.max(0, sale.discount || 0);
   const deliveryFee = Math.max(0, sale.deliveryFee || 0);
   const total = Math.max(0, Math.round((subtotal - discount + deliveryFee) * 100) / 100);
+  const breakdown = computePaymentBreakdown(total, sale);
 
   const receipt = await db.createReceipt({
     businessId: activeBusiness.id,
@@ -193,6 +205,9 @@ async function generateAndDeliverReceipt(
     discount,
     deliveryFee,
     total,
+    amountPaid: breakdown.amountPaid,
+    balanceDue: breakdown.balanceDue,
+    paymentStatus: breakdown.paymentStatus,
     paymentMethod: sale.paymentMethod || 'Transfer',
     currencyCode: activeBusiness.currencyCode,
     currencySymbol: activeBusiness.currencySymbol,
@@ -252,6 +267,9 @@ async function generateAndDeliverReceipt(
         verifyUrl,
         imageUrl,
         total: receipt.total,
+        amountPaid: receipt.amountPaid,
+        balanceDue: receipt.balanceDue,
+        paymentStatus: receipt.paymentStatus,
         currencySymbol: receipt.currencySymbol,
         currencyCode: receipt.currencyCode,
         showWatermark: receipt.showWatermark,
@@ -1038,20 +1056,7 @@ export async function handleIncomingBotMessage(
   const parsed = await parseSaleMessage(text);
   if (parsed.items.length === 0) {
     if (looksLikeSaleMessage(text)) {
-      return finalize([
-        textReply(
-          sender,
-          [
-            `Almost got that! I couldn't find clear *item prices* in your message.`,
-            ``,
-            `Try writing it like:`,
-            `_"Paid! Ada Obi bought 2x Sneakers at 25,000 each and 1x Socks at 3,000. Transfer confirmed."_`,
-            ``,
-            `Or short format:`,
-            `_"Ada - 2 sneakers @ 25k, 1 socks 3k, delivery 2000, cash"_`,
-          ].join('\n')
-        ),
-      ]);
+      return finalize([textReply(sender, UNPARSEABLE_SALE_HINT)]);
     }
 
     const quota = await getBusinessQuota(db, business);
@@ -1065,17 +1070,27 @@ export async function handleIncomingBotMessage(
     });
     const subtotal = parsed.items.reduce((s, i) => s + i.lineTotal, 0);
     const total = Math.max(0, subtotal - parsed.discount + parsed.deliveryFee);
+    const breakdown = computePaymentBreakdown(total, parsed);
     const money = (n: number) => formatMoney(n, business.currencySymbol, business.currencyCode);
+    const stampLabel =
+      breakdown.paymentStatus === 'PART_PAID'
+        ? 'PART PAYMENT'
+        : breakdown.paymentStatus === 'UNPAID'
+        ? 'UNPAID'
+        : 'PAID';
     return finalize([
       textReply(
         sender,
         [
-          `👀 Quick check before I stamp *PAID*:`,
+          `👀 Quick check before I stamp *${stampLabel}*:`,
           `Customer: *${parsed.customerName}*`,
           ...parsed.items.map((i) => `• ${i.quantity}× ${i.name} — ${money(i.lineTotal)}`),
           parsed.deliveryFee > 0 ? `• Delivery: ${money(parsed.deliveryFee)}` : '',
           parsed.discount > 0 ? `• Discount: -${money(parsed.discount)}` : '',
           `Total: *${money(total)}* (${parsed.paymentMethod})`,
+          breakdown.paymentStatus === 'PART_PAID'
+            ? `Paid: *${money(breakdown.amountPaid)}* · Balance Due: *${money(breakdown.balanceDue)}*`
+            : '',
           parsed.notes ? `_${parsed.notes}_` : '',
           ``,
           `Reply *YES* to generate receipt PNG, or *NO* to edit.`,

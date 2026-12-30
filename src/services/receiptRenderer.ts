@@ -417,33 +417,47 @@ export async function renderReceiptPng(
                     ]
                   ),
 
-                  // Crisp PAID Stamp
-                  el(
-                    'div',
-                    {
-                      display: 'flex',
-                      flexDirection: 'column',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      padding: '8px 18px',
-                      borderRadius: '10px',
-                      border: '3px solid #059669',
-                      backgroundColor: 'rgba(5, 150, 105, 0.08)',
-                      transform: 'rotate(-5deg)',
-                    },
-                    [
-                      el(
-                        'span',
-                        {
-                          fontSize: '22px',
-                          fontWeight: 700,
-                          color: '#059669',
-                          letterSpacing: '0.12em',
-                        },
-                        'PAID'
-                      ),
-                    ]
-                  ),
+                  // Dynamic Payment Status Badge Stamp
+                  (() => {
+                    const status = receipt.paymentStatus || 'PAID';
+                    const isPartPaid = status === 'PART_PAID';
+                    const isUnpaid = status === 'UNPAID';
+                    const label = isPartPaid ? 'PART PAYMENT' : isUnpaid ? 'UNPAID' : 'PAID';
+                    const color = isPartPaid ? '#B45309' : isUnpaid ? '#B91C1C' : '#059669';
+                    const borderColor = isPartPaid ? '#D97706' : isUnpaid ? '#DC2626' : '#059669';
+                    const bg = isPartPaid
+                      ? 'rgba(217, 119, 6, 0.10)'
+                      : isUnpaid
+                      ? 'rgba(220, 38, 38, 0.08)'
+                      : 'rgba(5, 150, 105, 0.08)';
+                    return el(
+                      'div',
+                      {
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: isPartPaid ? '8px 16px' : '8px 18px',
+                        borderRadius: '10px',
+                        border: `3px solid ${borderColor}`,
+                        backgroundColor: bg,
+                        transform: 'rotate(-5deg)',
+                      },
+                      [
+                        el(
+                          'span',
+                          {
+                            fontSize: isPartPaid ? '18px' : '22px',
+                            fontWeight: 700,
+                            color,
+                            letterSpacing: isPartPaid ? '0.08em' : '0.12em',
+                            whiteSpace: 'nowrap',
+                          },
+                          label
+                        ),
+                      ]
+                    );
+                  })(),
                 ]
               ),
 
@@ -609,57 +623,163 @@ export async function renderReceiptPng(
                 },
                 [
                   ...summaryLines,
-                  el(
-                    'div',
-                    {
-                      display: 'flex',
-                      flexDirection: 'row',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      marginTop: '8px',
-                      padding: '18px 22px',
-                      borderRadius: '14px',
-                      backgroundColor: accentSoft,
-                      border: `1px solid ${hexToTint(accent, 0.22)}`,
-                    },
-                    [
+                  ...(() => {
+                    const status = receipt.paymentStatus || 'PAID';
+                    const isPartPaid = status === 'PART_PAID';
+                    const isUnpaid = status === 'UNPAID';
+                    const isPartialOrUnpaid = isPartPaid || isUnpaid;
+                    const cardBg = isPartPaid
+                      ? 'rgba(217, 119, 6, 0.08)'
+                      : isUnpaid
+                      ? 'rgba(220, 38, 38, 0.06)'
+                      : accentSoft;
+                    const cardBorder = isPartPaid
+                      ? '1px solid rgba(217, 119, 6, 0.35)'
+                      : isUnpaid
+                      ? '1px solid rgba(220, 38, 38, 0.25)'
+                      : `1px solid ${hexToTint(accent, 0.22)}`;
+                    const headingColor = isPartPaid ? '#B45309' : isUnpaid ? '#B91C1C' : accent;
+                    const headingLabel = isPartPaid
+                      ? 'ORDER TOTAL'
+                      : isUnpaid
+                      ? 'TOTAL DUE'
+                      : 'TOTAL PAID';
+
+                    return [
                       el(
                         'div',
-                        { display: 'flex', flexDirection: 'column' },
+                        {
+                          display: 'flex',
+                          flexDirection: 'column',
+                          marginTop: '8px',
+                          padding: '18px 22px',
+                          borderRadius: '14px',
+                          backgroundColor: cardBg,
+                          border: cardBorder,
+                        },
                         [
                           el(
-                            'span',
+                            'div',
                             {
-                              fontSize: '14px',
-                              fontWeight: 700,
-                              color: accent,
-                              letterSpacing: '0.08em',
+                              display: 'flex',
+                              flexDirection: 'row',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
                             },
-                            'TOTAL PAID'
+                            [
+                              el(
+                                'div',
+                                { display: 'flex', flexDirection: 'column' },
+                                [
+                                  el(
+                                    'span',
+                                    {
+                                      fontSize: '14px',
+                                      fontWeight: 700,
+                                      color: headingColor,
+                                      letterSpacing: '0.08em',
+                                    },
+                                    headingLabel
+                                  ),
+                                  el(
+                                    'span',
+                                    {
+                                      fontSize: '15px',
+                                      color: '#334155',
+                                      marginTop: '2px',
+                                    },
+                                    `via ${receipt.paymentMethod}`
+                                  ),
+                                ]
+                              ),
+                              el(
+                                'span',
+                                {
+                                  fontSize: '34px',
+                                  fontWeight: 700,
+                                  color: '#0F172A',
+                                  letterSpacing: '-0.02em',
+                                },
+                                money(receipt.total)
+                              ),
+                            ]
                           ),
-                          el(
-                            'span',
-                            {
-                              fontSize: '15px',
-                              color: '#334155',
-                              marginTop: '2px',
-                            },
-                            `via ${receipt.paymentMethod}`
-                          ),
+                          ...(isPartialOrUnpaid
+                            ? [
+                                el('div', {
+                                  display: 'flex',
+                                  height: '1px',
+                                  backgroundColor: isPartPaid
+                                    ? 'rgba(217, 119, 6, 0.25)'
+                                    : 'rgba(220, 38, 38, 0.20)',
+                                  marginTop: '14px',
+                                  marginBottom: '12px',
+                                }),
+                                el(
+                                  'div',
+                                  {
+                                    display: 'flex',
+                                    flexDirection: 'row',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    marginBottom: '8px',
+                                  },
+                                  [
+                                    el(
+                                      'span',
+                                      {
+                                        fontSize: '17px',
+                                        fontWeight: 600,
+                                        color: '#065F46',
+                                      },
+                                      'Amount Paid'
+                                    ),
+                                    el(
+                                      'span',
+                                      {
+                                        fontSize: '20px',
+                                        fontWeight: 700,
+                                        color: '#059669',
+                                      },
+                                      money(receipt.amountPaid)
+                                    ),
+                                  ]
+                                ),
+                                el(
+                                  'div',
+                                  {
+                                    display: 'flex',
+                                    flexDirection: 'row',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                  },
+                                  [
+                                    el(
+                                      'span',
+                                      {
+                                        fontSize: '17px',
+                                        fontWeight: 700,
+                                        color: headingColor,
+                                      },
+                                      'Balance Due'
+                                    ),
+                                    el(
+                                      'span',
+                                      {
+                                        fontSize: '22px',
+                                        fontWeight: 700,
+                                        color: headingColor,
+                                      },
+                                      money(receipt.balanceDue)
+                                    ),
+                                  ]
+                                ),
+                              ]
+                            : []),
                         ]
                       ),
-                      el(
-                        'span',
-                        {
-                          fontSize: '34px',
-                          fontWeight: 700,
-                          color: '#0F172A',
-                          letterSpacing: '-0.02em',
-                        },
-                        money(receipt.total)
-                      ),
-                    ]
-                  ),
+                    ];
+                  })(),
                 ]
               ),
 

@@ -73,6 +73,9 @@ export interface CreateReceiptInput {
   discount: number;
   deliveryFee: number;
   total: number;
+  amountPaid: number;
+  balanceDue: number;
+  paymentStatus: Receipt['paymentStatus'];
   paymentMethod: string;
   currencyCode: string;
   currencySymbol: string;

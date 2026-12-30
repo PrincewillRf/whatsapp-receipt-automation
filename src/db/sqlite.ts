@@ -11,6 +11,7 @@ import type {
   OnboardingStep,
   PaymentMetadata,
   PaymentRecord,
+  PaymentStatus,
   PendingAction,
   PlanTier,
   PurchaseType,
@@ -110,6 +111,9 @@ export class SqliteRepository implements DatabaseRepository {
         discount REAL NOT NULL DEFAULT 0,
         delivery_fee REAL NOT NULL DEFAULT 0,
         total REAL NOT NULL,
+        amount_paid REAL NOT NULL DEFAULT 0,
+        balance_due REAL NOT NULL DEFAULT 0,
+        payment_status TEXT NOT NULL DEFAULT 'PAID',
         payment_method TEXT NOT NULL DEFAULT 'Transfer',
         currency_code TEXT NOT NULL,
         currency_symbol TEXT NOT NULL,
@@ -183,6 +187,9 @@ export class SqliteRepository implements DatabaseRepository {
     this.ensureColumn('payments', 'receipt_credits', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('payments', 'mode_b_credits', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('payments', 'metadata_json', "TEXT NOT NULL DEFAULT '{}'");
+    this.ensureColumn('receipts', 'amount_paid', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('receipts', 'balance_due', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('receipts', 'payment_status', "TEXT NOT NULL DEFAULT 'PAID'");
 
     // Seed default app_settings without overwriting admin edits
     const now = new Date().toISOString();
@@ -252,6 +259,18 @@ export class SqliteRepository implements DatabaseRepository {
     } catch {
       items = [];
     }
+    const total = Number(row.total);
+    const rawStatus = String(row.payment_status || 'PAID') as PaymentStatus;
+    const paymentStatus: PaymentStatus =
+      rawStatus === 'PART_PAID' || rawStatus === 'UNPAID' || rawStatus === 'PAID'
+        ? rawStatus
+        : 'PAID';
+    const rawPaid = row.amount_paid == null ? (paymentStatus === 'PAID' ? total : 0) : Number(row.amount_paid);
+    const rawBalance =
+      row.balance_due == null ? Math.max(0, total - rawPaid) : Number(row.balance_due);
+    const amountPaid =
+      paymentStatus === 'PAID' && rawPaid === 0 && rawBalance === 0 && total > 0 ? total : rawPaid;
+
     return {
       id: String(row.id),
       businessId: String(row.business_id),
@@ -264,7 +283,10 @@ export class SqliteRepository implements DatabaseRepository {
       subtotal: Number(row.subtotal),
       discount: Number(row.discount),
       deliveryFee: Number(row.delivery_fee),
-      total: Number(row.total),
+      total,
+      amountPaid,
+      balanceDue: rawBalance,
+      paymentStatus,
       paymentMethod: String(row.payment_method),
       currencyCode: String(row.currency_code),
       currencySymbol: String(row.currency_symbol),
@@ -607,9 +629,10 @@ export class SqliteRepository implements DatabaseRepository {
           `INSERT INTO receipts (
             id, business_id, receipt_number, verify_token, created_by_phone,
             customer_name, customer_phone, items_json, subtotal, discount, delivery_fee, total,
+            amount_paid, balance_due, payment_status,
             payment_method, currency_code, currency_symbol, raw_message,
             delivery_mode, show_watermark, image_path, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
@@ -624,6 +647,9 @@ export class SqliteRepository implements DatabaseRepository {
           input.discount,
           input.deliveryFee,
           input.total,
+          input.amountPaid,
+          input.balanceDue,
+          input.paymentStatus,
           input.paymentMethod,
           input.currencyCode,
           input.currencySymbol,
