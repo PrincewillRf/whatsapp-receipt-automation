@@ -8,7 +8,21 @@ const parseIntEnv = (value: string | undefined, fallback: number): number => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const nodeEnv = (process.env.NODE_ENV || 'development').trim().toLowerCase();
+const isProduction = nodeEnv === 'production';
+
+// Simulator is a local/testing tool. It defaults to ON outside production and
+// OFF in production; SIMULATOR_ENABLED=true can explicitly re-enable it (and
+// when re-enabled in production its routes require the admin key).
+const simulatorEnabled =
+  process.env.SIMULATOR_ENABLED === undefined
+    ? !isProduction
+    : process.env.SIMULATOR_ENABLED.trim().toLowerCase() === 'true';
+
 export const config = {
+  nodeEnv,
+  isProduction,
+  simulatorEnabled,
   port: parseIntEnv(process.env.PORT, 3000),
   publicBaseUrl: (
     process.env.APP_BASE_URL ||
@@ -30,8 +44,13 @@ export const config = {
   // Admin auth (optional for local dev; always set in production)
   adminApiKey: process.env.ADMIN_API_KEY || '',
 
-  // Database (PostgreSQL when DATABASE_URL is set; zero-config SQLite otherwise)
+  // Database (PostgreSQL when DATABASE_URL is set; zero-config SQLite otherwise).
+  // Production boot refuses the SQLite fallback (see src/db/index.ts).
   databaseUrl: process.env.DATABASE_URL || '',
+  // Managed Postgres providers (Neon/Supabase) present publicly-trusted certs,
+  // so TLS verification stays on. Set DATABASE_SSL_REJECT_UNAUTHORIZED=false
+  // only for a self-signed/local proxy.
+  dbSslRejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
   dataDir: path.resolve(process.cwd(), process.env.DATA_DIR || './data'),
 
   // Meta WhatsApp Cloud API

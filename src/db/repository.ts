@@ -31,6 +31,7 @@ export interface UpdateBusinessInput {
   displayPhone?: string;
   address?: string;
   logoPath?: string | null;
+  logoData?: string | null;
   currencyCode?: string;
   currencySymbol?: string;
   receiptPrefix?: string;
@@ -50,6 +51,8 @@ export interface UpdateBusinessInput {
   receiptCreditsBalance?: number;
   modeBCreditsBalance?: number;
   modeBUsedThisMonth?: number;
+  modeBPeriod?: string | null;
+  proExpiresAt?: string | null;
   onboardingStep?: OnboardingStep;
   pendingAction?: PendingAction;
 }

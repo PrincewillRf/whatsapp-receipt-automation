@@ -13,6 +13,13 @@ export function getDbMode(): 'postgres' | 'sqlite' {
 
 export async function getDb(): Promise<DatabaseRepository> {
   if (instance) return instance;
+  // Enforce the project's own production data-safety rule: never silently fall
+  // back to ephemeral local SQLite when NODE_ENV=production.
+  if (config.isProduction && getDbMode() !== 'postgres') {
+    throw new Error(
+      'DATABASE_URL must point to a PostgreSQL database in production (SQLite fallback is disabled).'
+    );
+  }
   instance =
     getDbMode() === 'postgres'
       ? new PostgresRepository(config.databaseUrl)

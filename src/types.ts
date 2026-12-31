@@ -38,6 +38,8 @@ export interface Business {
   displayPhone: string;
   address: string;
   logoPath: string | null;
+  /** Compressed logo stored as a data URI in the DB (survives ephemeral disks). */
+  logoData: string | null;
   currencyCode: string;
   currencySymbol: string;
   receiptPrefix: string;
@@ -65,6 +67,10 @@ export interface Business {
   modeBCreditsBalance: number;
   /** Number of Mode B direct sends consumed against the current month's Pro cap. */
   modeBUsedThisMonth: number;
+  /** WAT month key (`YYYY-MM`) that `modeBUsedThisMonth` belongs to; drives lazy reset. */
+  modeBPeriod: string | null;
+  /** ISO timestamp when a Pro/Enterprise subscription expires; null = legacy/lifetime. */
+  proExpiresAt: string | null;
   onboardingStep: OnboardingStep;
   pendingAction: PendingAction;
   createdAt: string;

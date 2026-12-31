@@ -10,6 +10,7 @@ export {
 export {
   formatLagosTimestamp,
   getAppBaseUrl,
+  getPublicVerifyTokenUrl,
   getPublicVerifyUrl,
   maskCustomerName,
   renderNotFoundHtml,

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   display_phone TEXT NOT NULL DEFAULT '',
   address TEXT NOT NULL DEFAULT '',
   logo_path TEXT,
+  logo_data TEXT,
   currency_code TEXT NOT NULL DEFAULT 'NGN',
   currency_symbol TEXT NOT NULL DEFAULT '₦',
   receipt_prefix TEXT NOT NULL DEFAULT 'RCP',
@@ -46,6 +47,8 @@ CREATE TABLE IF NOT EXISTS businesses (
   receipt_credits_balance INTEGER NOT NULL DEFAULT 0,
   mode_b_credits_balance INTEGER NOT NULL DEFAULT 0,
   mode_b_used_this_month INTEGER NOT NULL DEFAULT 0,
+  mode_b_period TEXT,
+  pro_expires_at TIMESTAMPTZ NULL,
   onboarding_step TEXT NOT NULL DEFAULT 'name',
   pending_action_json JSONB NOT NULL DEFAULT '{"type":"none"}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -65,6 +68,11 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS account_name TEXT NOT NULL DEFAU
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS receipt_credits_balance INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS mode_b_credits_balance INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS mode_b_used_this_month INTEGER NOT NULL DEFAULT 0;
+-- Persist compressed logos in the DB so ephemeral free-tier disks do not lose them.
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS logo_data TEXT;
+-- Lazy monthly reset marker (WAT YYYY-MM) and Pro subscription expiry.
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS mode_b_period TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS pro_expires_at TIMESTAMPTZ NULL;
 
 CREATE TABLE IF NOT EXISTS staff_members (
   id TEXT PRIMARY KEY,

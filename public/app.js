@@ -60,7 +60,8 @@ function esc(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function formatWaText(raw) {
@@ -145,6 +146,12 @@ async function loadHealth() {
   try {
     const data = await api('/health');
     $('env-status').textContent = `${data.dbMode.toUpperCase()} · Default ${data.defaultCurrency} · ${data.whatsappMode === 'live' ? 'WhatsApp Live' : 'Local Simulator'} · ${data.billingMode === 'paystack-live' ? 'Paystack Live' : 'Sandbox Billing'}`;
+    // Production deployments disable the unauthenticated Simulator API: hide its tab.
+    if (data.simulatorEnabled === false) {
+      const simTab = $('tab-sim');
+      if (simTab) simTab.classList.add('hidden');
+      if (state.activeView === 'sim') switchView('admin');
+    }
   } catch {
     $('env-status').textContent = 'Offline';
   }

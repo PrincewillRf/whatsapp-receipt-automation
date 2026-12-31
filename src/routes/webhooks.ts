@@ -33,6 +33,13 @@ webhooksRouter.get('/whatsapp', (req, res) => {
 // Meta WhatsApp incoming message handler (dynamic multi-number routing)
 webhooksRouter.post('/whatsapp', async (req: RawBodyRequest, res) => {
   const signature = req.header('x-hub-signature-256');
+  // In production an app secret is mandatory: never accept unsigned/forged
+  // WhatsApp events (which can impersonate any owner phone).
+  if (config.isProduction && !config.whatsapp.appSecret) {
+    console.error('[webhooks] WHATSAPP_APP_SECRET is unset; rejecting event in production.');
+    res.status(503).send('Webhook signature verification is not configured');
+    return;
+  }
   if (
     config.whatsapp.appSecret &&
     (!req.rawBody || !verifyWhatsAppSignature(req.rawBody, signature))

@@ -1,6 +1,6 @@
-import crypto from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
+import { adminKeyAuth } from '../middleware/adminAuth.js';
 import {
   addWhatsAppChannel,
   ChannelError,
@@ -22,13 +22,6 @@ import { normalizePhone } from '../utils/phone.js';
 
 export const adminRouter = Router();
 
-function keysMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
 function asyncRoute(
   handler: (
     req: Request<Record<string, string>>,
@@ -46,22 +39,9 @@ function asyncRoute(
   };
 }
 
-// Optional API key protection (set ADMIN_API_KEY in production .env!)
-adminRouter.use((req, res, next) => {
-  if (!config.adminApiKey) {
-    next();
-    return;
-  }
-  const headerKey =
-    req.header('x-admin-key') ||
-    req.header('authorization')?.replace(/^Bearer\s+/i, '') ||
-    '';
-  if (!keysMatch(headerKey, config.adminApiKey)) {
-    res.status(401).json({ error: 'Unauthorized: invalid admin key' });
-    return;
-  }
-  next();
-});
+// Admin API key protection. In production an unset key fails CLOSED (503);
+// in local development the admin console stays zero-config.
+adminRouter.use(adminKeyAuth);
 
 adminRouter.get('/currencies', (_req, res) => {
   res.json({ presets: CURRENCY_PRESETS });

@@ -54,11 +54,14 @@ export class PostgresRepository implements DatabaseRepository {
   private pool: pg.Pool;
 
   constructor(connectionString: string) {
+    const isLocal = connectionString.includes('localhost') || connectionString.includes('127.0.0.1');
     this.pool = new Pool({
       connectionString,
-      ssl: connectionString.includes('localhost') || connectionString.includes('127.0.0.1')
+      // Managed providers (Neon/Supabase) use public trusted CAs. TLS verification
+      // is enforced unless explicitly disabled for a self-signed proxy.
+      ssl: isLocal
         ? false
-        : { rejectUnauthorized: false },
+        : { rejectUnauthorized: config.dbSslRejectUnauthorized },
     });
   }
 
@@ -92,6 +95,7 @@ export class PostgresRepository implements DatabaseRepository {
       displayPhone: String(row.display_phone),
       address: String(row.address),
       logoPath: row.logo_path ? String(row.logo_path) : null,
+      logoData: row.logo_data ? String(row.logo_data) : null,
       currencyCode: String(row.currency_code),
       currencySymbol: String(row.currency_symbol),
       receiptPrefix: String(row.receipt_prefix),
@@ -114,6 +118,8 @@ export class PostgresRepository implements DatabaseRepository {
       receiptCreditsBalance: Number(row.receipt_credits_balance ?? 0),
       modeBCreditsBalance: Number(row.mode_b_credits_balance ?? 0),
       modeBUsedThisMonth: Number(row.mode_b_used_this_month ?? 0),
+      modeBPeriod: row.mode_b_period ? String(row.mode_b_period) : null,
+      proExpiresAt: row.pro_expires_at ? asIso(row.pro_expires_at) : null,
       onboardingStep: String(row.onboarding_step) as OnboardingStep,
       pendingAction,
       createdAt: asIso(row.created_at),
@@ -319,6 +325,7 @@ export class PostgresRepository implements DatabaseRepository {
     if (patch.displayPhone !== undefined) push('display_phone', patch.displayPhone);
     if (patch.address !== undefined) push('address', patch.address);
     if (patch.logoPath !== undefined) push('logo_path', patch.logoPath);
+    if (patch.logoData !== undefined) push('logo_data', patch.logoData);
     if (patch.currencyCode !== undefined) push('currency_code', patch.currencyCode.toUpperCase());
     if (patch.currencySymbol !== undefined) push('currency_symbol', patch.currencySymbol);
     if (patch.receiptPrefix !== undefined) push('receipt_prefix', patch.receiptPrefix.toUpperCase());
@@ -344,6 +351,8 @@ export class PostgresRepository implements DatabaseRepository {
     if (patch.modeBUsedThisMonth !== undefined) {
       push('mode_b_used_this_month', Math.max(0, Math.floor(patch.modeBUsedThisMonth)));
     }
+    if (patch.modeBPeriod !== undefined) push('mode_b_period', patch.modeBPeriod);
+    if (patch.proExpiresAt !== undefined) push('pro_expires_at', patch.proExpiresAt);
     if (patch.onboardingStep !== undefined) push('onboarding_step', patch.onboardingStep);
     if (patch.pendingAction !== undefined) push('pending_action_json', JSON.stringify(patch.pendingAction));
     push('updated_at', new Date().toISOString());
@@ -742,20 +751,31 @@ export class PostgresRepository implements DatabaseRepository {
       }
       const biz = this.mapBusiness(bizRes.rows[0]);
 
-      const nextPlan =
-        payment.purchaseType === 'pro_subscription' ? payment.planTarget || 'pro' : biz.plan;
+      const isProPurchase = payment.purchaseType === 'pro_subscription';
+      const nextPlan = isProPurchase ? payment.planTarget || 'pro' : biz.plan;
       const nextReceiptCredits = biz.receiptCreditsBalance + Math.max(0, payment.credits);
       const nextModeBCredits = biz.modeBCreditsBalance + Math.max(0, payment.modeBCredits);
+
+      // Extend from the current expiry if still active, otherwise from now (30-day pass).
+      let nextProExpiry: string | null = null;
+      if (isProPurchase) {
+        const currentExpiryMs = biz.proExpiresAt ? Date.parse(biz.proExpiresAt) : NaN;
+        const baseMs = Number.isFinite(currentExpiryMs) && currentExpiryMs > Date.now()
+          ? currentExpiryMs
+          : Date.now();
+        nextProExpiry = new Date(baseMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+      }
 
       const updatedBizRes = await client.query(
         `UPDATE businesses
          SET plan = $1,
              receipt_credits_balance = $2,
              mode_b_credits_balance = $3,
+             pro_expires_at = COALESCE($4, pro_expires_at),
              updated_at = NOW()
-         WHERE id = $4
+         WHERE id = $5
          RETURNING *`,
-        [nextPlan, nextReceiptCredits, nextModeBCredits, biz.id]
+        [nextPlan, nextReceiptCredits, nextModeBCredits, nextProExpiry, biz.id]
       );
 
       await client.query('COMMIT');

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
 import satori from 'satori';
-import { getPublicVerifyUrl, hasBankAccount } from '../commerce/index.js';
+import { getPublicVerifyTokenUrl, hasBankAccount } from '../commerce/index.js';
 import { config } from '../config.js';
 import type { Business, Receipt, TemplateKey } from '../types.js';
 import { formatMoney } from '../utils/currency.js';
@@ -1453,7 +1453,9 @@ export async function renderReceiptPng(
       ? business.accentColor
       : '#0F766E';
     const accentSoft = hexToTint(accent, 0.1);
-    const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
+    // Canonical globally-unique token URL — never the per-business receipt code,
+    // which collides across tenants (every merchant can have RCP-0001).
+    const verifyUrl = getPublicVerifyTokenUrl(receipt.verifyToken);
 
     const qrDataUri = await QRCode.toDataURL(verifyUrl, {
       width: 140,
@@ -1468,7 +1470,9 @@ export async function renderReceiptPng(
       accent,
       accentSoft,
       qrDataUri,
-      logoDataUri: storage.readLogoAsDataUri(business.logoPath),
+      // Prefer the DB-persisted compressed logo (survives ephemeral disks);
+      // fall back to the local file for older rows.
+      logoDataUri: business.logoData ?? storage.readLogoAsDataUri(business.logoPath),
       money: (amount: number) => formatMoney(amount, receipt.currencySymbol, receipt.currencyCode),
       dateLabel: formatReceiptDate(receipt.createdAt),
       footerNoteText: business.footerNote?.trim() || 'Thank you for your patronage!',

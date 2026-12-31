@@ -8,14 +8,14 @@ import { resolveWhatsAppChannel } from '../channels/whatsappChannels.js';
 import {
   formatBankDetails,
   formatWaybillSummary,
-  getPublicVerifyUrl,
+  getPublicVerifyTokenUrl,
   hasBankAccount,
   hasLogisticsLineItem,
   parseBankDetailsInput,
 } from '../commerce/index.js';
 import { config } from '../config.js';
 import { getPricingConfig } from '../config/settings.js';
-import type { DatabaseRepository } from '../db/repository.js';
+import type { DatabaseRepository, UpdateBusinessInput } from '../db/repository.js';
 import { detectPaymentMethod } from '../parser/extractors.js';
 import {
   computePaymentBreakdown,
@@ -58,6 +58,53 @@ export async function getBusinessQuota(
 
 function textReply(to: string, text: string): OutgoingBotReply {
   return { to, type: 'text', text };
+}
+
+/**
+ * Persists an uploaded logo: keeps the on-disk file (local/dev cache) AND
+ * stores a compressed data URI in the database so free-tier ephemeral disks
+ * do not cause logos to disappear after redeploy.
+ */
+async function buildLogoPatch(
+  businessId: string,
+  imageBuffer: Buffer,
+  imageMimeType?: string
+): Promise<Pick<UpdateBusinessInput, 'logoPath' | 'logoData'>> {
+  const logoPath = storage.saveLogo(businessId, imageBuffer, imageMimeType);
+  try {
+    const compressed = compressTemplateBackground(imageBuffer, imageMimeType);
+    return { logoPath, logoData: compressed.dataUri };
+  } catch {
+    // Unsupported/corrupt image: the raw file path still works on persistent disks.
+    return { logoPath, logoData: null };
+  }
+}
+
+/** Reverses the credit/counter consumption persisted before a failed render. */
+async function refundBillingConsumption(
+  db: DatabaseRepository,
+  businessId: string,
+  decision: {
+    usedReceiptCredit: boolean;
+    modeBSource: 'none' | 'pro_cap' | 'credit_balance' | 'fallback_mode_a';
+  }
+): Promise<void> {
+  try {
+    const fresh = await db.getBusinessById(businessId);
+    if (!fresh) return;
+    await db.updateBusiness(businessId, {
+      receiptCreditsBalance:
+        fresh.receiptCreditsBalance + (decision.usedReceiptCredit ? 1 : 0),
+      modeBCreditsBalance:
+        fresh.modeBCreditsBalance + (decision.modeBSource === 'credit_balance' ? 1 : 0),
+      modeBUsedThisMonth: Math.max(
+        0,
+        fresh.modeBUsedThisMonth - (decision.modeBSource === 'pro_cap' ? 1 : 0)
+      ),
+    });
+  } catch (refundErr) {
+    console.error('[billing] compensation refund failed:', refundErr);
+  }
 }
 
 const TEMPLATE_LABELS: Record<TemplateKey, string> = {
@@ -255,7 +302,7 @@ function buildReceiptCaption(
   }
 ): string {
   const totalStr = formatMoney(receipt.total, receipt.currencySymbol, receipt.currencyCode);
-  const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
+  const verifyUrl = getPublicVerifyTokenUrl(receipt.verifyToken);
   const isUnpaid = receipt.paymentStatus === 'UNPAID';
   const statusTag =
     receipt.paymentStatus === 'PART_PAID'
@@ -356,30 +403,45 @@ async function generateAndDeliverReceipt(
     ? { amountPaid: 0, balanceDue: total, paymentStatus: 'UNPAID' as const }
     : computePaymentBreakdown(total, sale);
 
-  const receipt = await db.createReceipt({
-    businessId: activeBusiness.id,
-    createdByPhone: senderPhone,
-    customerName: sale.customerName || 'Walk-in Customer',
-    customerPhone: sale.customerPhone,
-    items: sale.items,
-    subtotal,
-    discount,
-    deliveryFee,
-    total,
-    amountPaid: breakdown.amountPaid,
-    balanceDue: breakdown.balanceDue,
-    paymentStatus: breakdown.paymentStatus,
-    paymentMethod: options?.forceUnpaid ? 'Bank Transfer' : sale.paymentMethod || 'Transfer',
-    currencyCode: activeBusiness.currencyCode,
-    currencySymbol: activeBusiness.currencySymbol,
-    rawMessage,
-    deliveryMode: decision.deliveryMode,
-    showWatermark: decision.showWatermark,
-  });
+  let receipt: Receipt;
+  let pngBuffer: Buffer;
+  try {
+    receipt = await db.createReceipt({
+      businessId: activeBusiness.id,
+      createdByPhone: senderPhone,
+      customerName: sale.customerName || 'Walk-in Customer',
+      customerPhone: sale.customerPhone,
+      items: sale.items,
+      subtotal,
+      discount,
+      deliveryFee,
+      total,
+      amountPaid: breakdown.amountPaid,
+      balanceDue: breakdown.balanceDue,
+      paymentStatus: breakdown.paymentStatus,
+      paymentMethod: options?.forceUnpaid ? 'Bank Transfer' : sale.paymentMethod || 'Transfer',
+      currencyCode: activeBusiness.currencyCode,
+      currencySymbol: activeBusiness.currencySymbol,
+      rawMessage,
+      deliveryMode: decision.deliveryMode,
+      showWatermark: decision.showWatermark,
+    });
 
-  const pngBuffer = await renderReceiptPng(receipt, activeBusiness);
-  const imagePath = storage.saveReceiptPng(receipt.id, pngBuffer);
-  await db.updateReceiptImagePath(receipt.id, imagePath);
+    pngBuffer = await renderReceiptPng(receipt, activeBusiness);
+    const imagePath = storage.saveReceiptPng(receipt.id, pngBuffer);
+    await db.updateReceiptImagePath(receipt.id, imagePath);
+  } catch (err) {
+    // Billing counters/credits were already persisted in authorizeAndConsume...
+    // Reverse exactly what this request consumed so a render/DB failure never charges.
+    await refundBillingConsumption(db, activeBusiness.id, decision);
+    console.error('[receipt] creation/render failed after billing; consumption refunded:', err);
+    return [
+      textReply(
+        senderPhone,
+        '⚠️ Sorry — receipt generation failed and no credit or quota was consumed. Please try again in a moment, or contact support if it persists.'
+      ),
+    ];
+  }
 
   let customerDelivery: OutgoingBotReply['customerDelivery'];
   if (!options?.forceUnpaid && decision.deliveryMode === 'mode_b' && sale.customerPhone) {
@@ -401,7 +463,7 @@ async function generateAndDeliverReceipt(
   }
 
   const updatedQuota = await getBusinessQuota(db, activeBusiness);
-  const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
+  const verifyUrl = getPublicVerifyTokenUrl(receipt.verifyToken);
   const imageUrl = `${config.publicBaseUrl}/api/receipts/${receipt.id}/image.png`;
   const caption = buildReceiptCaption(activeBusiness, receipt, updatedQuota, {
     customerDeliveryDetail:
@@ -535,9 +597,9 @@ async function handleOnboarding(
     }
 
     case 'logo': {
-      let logoPath = business.logoPath;
+      let logoPatch: Partial<UpdateBusinessInput> = {};
       if (msg.imageBuffer && msg.imageBuffer.length > 0) {
-        logoPath = storage.saveLogo(business.id, msg.imageBuffer, msg.imageMimeType);
+        logoPatch = await buildLogoPatch(business.id, msg.imageBuffer, msg.imageMimeType);
       } else if (upper !== 'SKIP') {
         return [
           textReply(
@@ -547,7 +609,7 @@ async function handleOnboarding(
         ];
       }
 
-      await db.updateBusiness(business.id, { logoPath, onboardingStep: 'currency' });
+      await db.updateBusiness(business.id, { ...logoPatch, onboardingStep: 'currency' });
       return [
         textReply(
           sender,
@@ -859,8 +921,8 @@ export async function handleIncomingBotMessage(
   // Handle pending actions (e.g. UPDATE LOGO awaiting photo, or confirming a draft sale)
   if (business.pendingAction.type === 'update_logo' && isOwner) {
     if (msg.imageBuffer && msg.imageBuffer.length > 0) {
-      const logoPath = storage.saveLogo(business.id, msg.imageBuffer, msg.imageMimeType);
-      await db.updateBusiness(business.id, { logoPath, pendingAction: { type: 'none' } });
+      const logoPatch = await buildLogoPatch(business.id, msg.imageBuffer, msg.imageMimeType);
+      await db.updateBusiness(business.id, { ...logoPatch, pendingAction: { type: 'none' } });
       return finalize([
         textReply(
           sender,
@@ -1103,7 +1165,7 @@ export async function handleIncomingBotMessage(
     if (!hydrated) {
       return finalize([textReply(sender, `Could not load receipt ${found.receiptNumber}.`)]);
     }
-    const verifyUrl = getPublicVerifyUrl(found.receiptNumber);
+    const verifyUrl = getPublicVerifyTokenUrl(found.verifyToken);
     const imageUrl = `${config.publicBaseUrl}/api/receipts/${found.id}/image.png`;
     return finalize([
       {
@@ -1220,7 +1282,7 @@ export async function handleIncomingBotMessage(
     await db.updateReceiptImagePath(updated.id, imagePath);
 
     const quota = await getBusinessQuota(db, business);
-    const verifyUrl = getPublicVerifyUrl(updated.receiptNumber);
+    const verifyUrl = getPublicVerifyTokenUrl(updated.verifyToken);
     const imageUrl = `${config.publicBaseUrl}/api/receipts/${updated.id}/image.png`;
     const caption = buildReceiptCaption(business, updated, quota);
 
@@ -1516,8 +1578,8 @@ export async function handleIncomingBotMessage(
   if (upper === 'UPDATE LOGO') {
     if (!isOwner) return finalize([textReply(sender, 'Only the business owner can update the logo.')]);
     if (msg.imageBuffer) {
-      const logoPath = storage.saveLogo(business.id, msg.imageBuffer, msg.imageMimeType);
-      await db.updateBusiness(business.id, { logoPath });
+      const logoPatch = await buildLogoPatch(business.id, msg.imageBuffer, msg.imageMimeType);
+      await db.updateBusiness(business.id, logoPatch);
       return finalize([textReply(sender, `✅ Logo updated for *${business.name}*!`)]);
     }
     await db.updateBusiness(business.id, { pendingAction: { type: 'update_logo' } });
@@ -1528,8 +1590,8 @@ export async function handleIncomingBotMessage(
 
   if (msg.imageBuffer && !text) {
     if (!isOwner) return finalize([textReply(sender, 'Only the business owner can update the logo.')]);
-    const logoPath = storage.saveLogo(business.id, msg.imageBuffer, msg.imageMimeType);
-    await db.updateBusiness(business.id, { logoPath });
+    const logoPatch = await buildLogoPatch(business.id, msg.imageBuffer, msg.imageMimeType);
+    await db.updateBusiness(business.id, logoPatch);
     return finalize([textReply(sender, `✅ Logo updated for *${business.name}*!`)]);
   }
 

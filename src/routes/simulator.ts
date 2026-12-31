@@ -1,10 +1,26 @@
-import { Router } from 'express';
 import { z } from 'zod';
+import { config } from '../config.js';
 import { getDb } from '../db/index.js';
+import { adminKeyAuth } from '../middleware/adminAuth.js';
 import { getBusinessQuota, handleIncomingBotMessage } from '../services/botEngine.js';
+import { createAsyncRouter } from '../utils/asyncRouter.js';
 import { normalizePhone } from '../utils/phone.js';
 
-export const simulatorRouter = Router();
+export const simulatorRouter = createAsyncRouter();
+
+// The simulator impersonates arbitrary WhatsApp numbers and shares the live DB,
+// so it is disabled by default in production. If explicitly re-enabled, it
+// requires the same admin key as the admin API.
+simulatorRouter.use((req, res, next) => {
+  if (!config.simulatorEnabled) {
+    res.status(404).json({ error: 'Simulator API is disabled in this environment.' });
+    return;
+  }
+  next();
+});
+if (config.isProduction) {
+  simulatorRouter.use(adminKeyAuth);
+}
 
 simulatorRouter.get('/accounts', async (_req, res) => {
   const db = await getDb();

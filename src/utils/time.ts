@@ -29,3 +29,10 @@ export function startOfMonthLagosIso(now: Date = new Date()): string {
     Date.UTC(lagos.getUTCFullYear(), lagos.getUTCMonth(), 1) - LAGOS_OFFSET_MS
   ).toISOString();
 }
+
+/** Returns the current WAT calendar month key (`YYYY-MM`), used to reset monthly counters. */
+export function currentLagosMonthKey(now: Date = new Date()): string {
+  const lagos = lagosWallClock(now);
+  const month = String(lagos.getUTCMonth() + 1).padStart(2, '0');
+  return `${lagos.getUTCFullYear()}-${month}`;
+}

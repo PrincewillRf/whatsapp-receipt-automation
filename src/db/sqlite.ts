@@ -89,6 +89,7 @@ export class SqliteRepository implements DatabaseRepository {
         display_phone TEXT NOT NULL DEFAULT '',
         address TEXT NOT NULL DEFAULT '',
         logo_path TEXT,
+        logo_data TEXT,
         currency_code TEXT NOT NULL DEFAULT 'NGN',
         currency_symbol TEXT NOT NULL DEFAULT '₦',
         receipt_prefix TEXT NOT NULL DEFAULT 'RCP',
@@ -110,6 +111,8 @@ export class SqliteRepository implements DatabaseRepository {
         receipt_credits_balance INTEGER NOT NULL DEFAULT 0,
         mode_b_credits_balance INTEGER NOT NULL DEFAULT 0,
         mode_b_used_this_month INTEGER NOT NULL DEFAULT 0,
+        mode_b_period TEXT,
+        pro_expires_at TEXT,
         onboarding_step TEXT NOT NULL DEFAULT 'name',
         pending_action_json TEXT NOT NULL DEFAULT '{"type":"none"}',
         created_at TEXT NOT NULL,
@@ -224,6 +227,9 @@ export class SqliteRepository implements DatabaseRepository {
     this.ensureColumn('businesses', 'receipt_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('businesses', 'mode_b_used_this_month', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('businesses', 'logo_data', 'TEXT');
+    this.ensureColumn('businesses', 'mode_b_period', 'TEXT');
+    this.ensureColumn('businesses', 'pro_expires_at', 'TEXT');
     this.ensureColumn('payments', 'purchase_type', "TEXT NOT NULL DEFAULT 'pro_subscription'");
     this.ensureColumn('payments', 'receipt_credits', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('payments', 'mode_b_credits', 'INTEGER NOT NULL DEFAULT 0');
@@ -264,6 +270,7 @@ export class SqliteRepository implements DatabaseRepository {
       displayPhone: String(row.display_phone),
       address: String(row.address),
       logoPath: row.logo_path ? String(row.logo_path) : null,
+      logoData: row.logo_data ? String(row.logo_data) : null,
       currencyCode: String(row.currency_code),
       currencySymbol: String(row.currency_symbol),
       receiptPrefix: String(row.receipt_prefix),
@@ -286,6 +293,8 @@ export class SqliteRepository implements DatabaseRepository {
       receiptCreditsBalance: Number(row.receipt_credits_balance ?? 0),
       modeBCreditsBalance: Number(row.mode_b_credits_balance ?? 0),
       modeBUsedThisMonth: Number(row.mode_b_used_this_month ?? 0),
+      modeBPeriod: row.mode_b_period ? String(row.mode_b_period) : null,
+      proExpiresAt: row.pro_expires_at ? String(row.pro_expires_at) : null,
       onboardingStep: String(row.onboarding_step) as OnboardingStep,
       pendingAction,
       createdAt: String(row.created_at),
@@ -506,6 +515,10 @@ export class SqliteRepository implements DatabaseRepository {
       sets.push('logo_path = ?');
       values.push(patch.logoPath);
     }
+    if (patch.logoData !== undefined) {
+      sets.push('logo_data = ?');
+      values.push(patch.logoData);
+    }
     if (patch.currencyCode !== undefined) {
       sets.push('currency_code = ?');
       values.push(patch.currencyCode.toUpperCase());
@@ -581,6 +594,14 @@ export class SqliteRepository implements DatabaseRepository {
     if (patch.modeBUsedThisMonth !== undefined) {
       sets.push('mode_b_used_this_month = ?');
       values.push(Math.max(0, Math.floor(patch.modeBUsedThisMonth)));
+    }
+    if (patch.modeBPeriod !== undefined) {
+      sets.push('mode_b_period = ?');
+      values.push(patch.modeBPeriod);
+    }
+    if (patch.proExpiresAt !== undefined) {
+      sets.push('pro_expires_at = ?');
+      values.push(patch.proExpiresAt);
     }
     if (patch.onboardingStep !== undefined) {
       sets.push('onboarding_step = ?');
@@ -981,6 +1002,11 @@ export class SqliteRepository implements DatabaseRepository {
       const patch: UpdateBusinessInput = {};
       if (payment.purchaseType === 'pro_subscription') {
         patch.plan = payment.planTarget || 'pro';
+        const currentExpiryMs = biz.proExpiresAt ? Date.parse(biz.proExpiresAt) : NaN;
+        const baseMs = Number.isFinite(currentExpiryMs) && currentExpiryMs > Date.now()
+          ? currentExpiryMs
+          : Date.now();
+        patch.proExpiresAt = new Date(baseMs + 30 * 24 * 60 * 60 * 1000).toISOString();
       }
       if (payment.credits > 0) {
         patch.receiptCreditsBalance = biz.receiptCreditsBalance + payment.credits;

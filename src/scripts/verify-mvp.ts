@@ -9,7 +9,7 @@ import {
   updateWhatsAppChannelRecord,
 } from '../channels/whatsappChannels.js';
 import {
-  getPublicVerifyUrl,
+  getPublicVerifyTokenUrl,
   maskCustomerName,
   parseBankDetailsInput,
   renderNotFoundHtml,
@@ -20,13 +20,14 @@ import {
   updateAppSettings,
 } from '../config/settings.js';
 import { SqliteRepository } from '../db/sqlite.js';
-import { verifyPaystackSignature } from '../services/billing.js';
+import { paystackChargeMatches, verifyPaystackSignature } from '../services/billing.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
 import { Resvg } from '@resvg/resvg-js';
 import { getRenderConcurrencyStats, renderReceiptPng } from '../services/receiptRenderer.js';
 import { MAX_SIGNATURE_BYTES, MAX_SIGNATURE_WIDTH, processSignatureImage } from '../services/templateImage.js';
 import { verifyWhatsAppSignature } from '../services/whatsapp.js';
 import {
+  currentLagosMonthKey,
   startOfMonthLagosIso,
   startOfTodayLagosIso,
   startOfWeekLagosIso,
@@ -371,6 +372,7 @@ async function run() {
   await db.updateBusiness(biz.id, {
     modeBEnabled: true,
     modeBUsedThisMonth: 49, // 1 left in Pro monthly cap (50)
+    modeBPeriod: currentLagosMonthKey(), // pin to current WAT month so lazy reset does not zero it
     modeBCreditsBalance: 1, // 1 PAYG Mode B credit
   });
 
@@ -473,7 +475,11 @@ async function run() {
   assert.equal(r[0].receipt?.amountPaid, 0);
   assert.equal(r[0].receipt?.balanceDue, 53000);
   const invCode: string = r[0].receipt!.receiptNumber;
-  assert.equal(r[0].receipt?.verifyUrl, getPublicVerifyUrl(invCode));
+  assert.equal(
+    r[0].receipt?.verifyUrl,
+    getPublicVerifyTokenUrl(r[0].receipt!.verifyToken)
+  );
+  assert.match(r[0].receipt!.verifyUrl, /\/verify\//);
   assert.match(r[0].caption || '', /UNPAID INVOICE/i);
   assert.match(r[1].text || '', /📦 DISPATCH WAYBILL/);
   assert.match(r[1].text || '', /BALANCE DUE: ₦53,000/);
@@ -560,6 +566,50 @@ async function run() {
   assert.equal(verifyPaystackSignature(rawPayload, undefined, ''), true);
   console.log('✓ HMAC-SHA256 (Meta) & HMAC-SHA512 (Paystack) signature verification work');
 
+  // 4b-2. Server-side Paystack charge matcher (amount/reference/business)
+  const fakePayment = {
+    reference: 'SLIP-TEST-VERIFY',
+    amountNgn: 5000,
+    businessId: 'biz_test_1',
+  } as Parameters<typeof paystackChargeMatches>[0];
+  assert.equal(
+    paystackChargeMatches(fakePayment, {
+      ok: true,
+      status: 'success',
+      amountKobo: 500000,
+      reference: 'SLIP-TEST-VERIFY',
+      metadata: { businessId: 'biz_test_1' },
+    }),
+    true
+  );
+  assert.equal(
+    paystackChargeMatches(fakePayment, { ok: true, status: 'success', amountKobo: 100000 }),
+    false
+  ); // wrong amount
+  assert.equal(
+    paystackChargeMatches(fakePayment, {
+      ok: true,
+      status: 'success',
+      amountKobo: 500000,
+      reference: 'SLIP-OTHER',
+    }),
+    false
+  ); // wrong reference
+  assert.equal(
+    paystackChargeMatches(fakePayment, { ok: false, message: 'declined' }),
+    false
+  ); // not successful
+  assert.equal(
+    paystackChargeMatches(fakePayment, {
+      ok: true,
+      status: 'success',
+      amountKobo: 500000,
+      metadata: { businessId: 'biz_other' },
+    }),
+    false
+  ); // wrong business metadata
+  console.log('✓ Paystack charge matcher validates status, amount, reference and business');
+
   // 4c. Atomic receipt sequence numbering (concurrent owner + staff)
   const beforeSeq = (await db.getBusinessById(biz.id))!.lastReceiptSeq ?? 0;
   const concurrentReceipts = await Promise.all([
@@ -634,6 +684,37 @@ async function run() {
     null
   );
   console.log('✓ Strict tenant isolation verified for FIND, WAYBILL, PAID & updateReceiptPayment');
+
+  // 4d-2. Token verification is globally unique and tenant-safe even when
+  // receipt codes collide (every merchant can have their own RCP-0001).
+  const tenantBReceipt = await db.createReceipt({
+    businessId: tenantB.id,
+    createdByPhone: tenantB.ownerPhone,
+    customerName: 'Tenant B Customer',
+    customerPhone: null,
+    items: [{ name: 'Item X', quantity: 1, unitPrice: 1000, lineTotal: 1000 }],
+    subtotal: 1000,
+    discount: 0,
+    deliveryFee: 0,
+    total: 1000,
+    amountPaid: 1000,
+    balanceDue: 0,
+    paymentStatus: 'PAID',
+    paymentMethod: 'Cash',
+    currencyCode: 'NGN',
+    currencySymbol: '₦',
+    rawMessage: 'tenant b token isolation',
+    deliveryMode: 'mode_a',
+    showWatermark: true,
+  });
+  assert.notEqual(tenantBReceipt.verifyToken, bizAReceipt.verifyToken);
+  const tokenForB = await db.getReceiptByVerifyToken(tenantBReceipt.verifyToken);
+  assert.equal(tokenForB?.business.id, tenantB.id);
+  assert.equal(tokenForB?.receipt.id, tenantBReceipt.id);
+  const tokenForA = await db.getReceiptByVerifyToken(bizAReceipt.verifyToken);
+  assert.equal(tokenForA?.business.id, biz.id);
+  assert.equal(tokenForA?.receipt.id, bizAReceipt.id);
+  console.log('✓ Token verification resolves each receipt to its own tenant (code-collision safe)');
 
   // 4e. Africa/Lagos (UTC+1) timezone boundaries
   // 2026-12-30T23:30:00Z == 2026-12-31T00:30:00+01:00 (WAT)

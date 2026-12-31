@@ -143,6 +143,89 @@ export function formatPaymentSuccessMessage(payment: PaymentRecord, business: Bu
   ].join('\n');
 }
 
+export interface PaystackVerification {
+  ok: boolean;
+  status?: string;
+  amountKobo?: number;
+  reference?: string;
+  metadata?: Record<string, unknown> | null;
+  message?: string;
+}
+
+/**
+ * Server-to-server transaction verification using the Paystack secret key.
+ * The browser-facing `/checkout/:ref/complete` route MUST call this (or rely on
+ * the signed webhook) before fulfilling an order — never trust the form post.
+ */
+export async function verifyPaystackTransaction(
+  reference: string
+): Promise<PaystackVerification> {
+  if (!config.paystack.secretKey) {
+    return { ok: false, message: 'Paystack secret key is not configured' };
+  }
+  try {
+    const resp = await fetch(
+      `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${config.paystack.secretKey}` },
+      }
+    );
+    const payload = (await resp.json().catch(() => null)) as {
+      status?: boolean;
+      message?: string;
+      data?: {
+        status?: string;
+        amount?: number;
+        reference?: string;
+        metadata?: Record<string, unknown> | null;
+      };
+    } | null;
+
+    if (!resp.ok || !payload?.status || !payload.data) {
+      return { ok: false, message: payload?.message || `Paystack verification failed (${resp.status})` };
+    }
+    const data = payload.data;
+    return {
+      ok: data.status === 'success',
+      status: data.status,
+      amountKobo: typeof data.amount === 'number' ? data.amount : undefined,
+      reference: data.reference,
+      metadata: data.metadata ?? null,
+      message: payload.message,
+    };
+  } catch (err) {
+    return { ok: false, message: (err as Error).message };
+  }
+}
+
+/**
+ * Ensures a verified Paystack charge matches the local payment record
+ * (reference, expected kobo amount, and business metadata).
+ */
+export function paystackChargeMatches(
+  payment: PaymentRecord,
+  verification: PaystackVerification
+): boolean {
+  if (!verification.ok || verification.status !== 'success') return false;
+  if (verification.reference && verification.reference !== payment.reference) return false;
+  const expectedKobo = Math.round(payment.amountNgn * 100);
+  if (
+    typeof verification.amountKobo === 'number' &&
+    verification.amountKobo !== expectedKobo
+  ) {
+    return false;
+  }
+  const metadataBusinessId = verification.metadata?.businessId;
+  if (
+    typeof metadataBusinessId === 'string' &&
+    metadataBusinessId !== payment.businessId
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function verifyPaystackSignature(
   rawBody: Buffer,
   signatureHeader: string | undefined,

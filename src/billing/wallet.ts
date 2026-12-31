@@ -42,16 +42,41 @@ import type {
   PurchaseType,
 } from '../types.js';
 
-import { startOfMonthLagosIso } from '../utils/time.js';
+import { currentLagosMonthKey, startOfMonthLagosIso } from '../utils/time.js';
 
 /** Returns the UTC ISO timestamp for the start of the current Africa/Lagos (UTC+1) month. */
 export function startOfCurrentMonthIso(): string {
   return startOfMonthLagosIso();
 }
 
-/** Returns true if a business is on a paid subscription plan (`pro` or `enterprise`). */
+/**
+ * Returns true if a business currently holds an active paid subscription
+ * (`pro` or `enterprise`). Legacy rows with no `proExpiresAt` are treated as
+ * lifetime/grandfathered; rows with a past expiry fall back to free.
+ */
 export function isPaidPlan(business: Business): boolean {
-  return business.plan === 'pro' || business.plan === 'enterprise';
+  if (business.plan !== 'pro' && business.plan !== 'enterprise') return false;
+  if (business.proExpiresAt) {
+    const expiryMs = Date.parse(business.proExpiresAt);
+    if (Number.isFinite(expiryMs) && expiryMs < Date.now()) return false;
+  }
+  return true;
+}
+
+/**
+ * Lazily resets the Mode B monthly counter when the WAT calendar month rolls
+ * over. The month marker is persisted so the reset happens at most once.
+ */
+export async function ensureMonthlyCounters(
+  db: DatabaseRepository,
+  business: Business
+): Promise<Business> {
+  const monthKey = currentLagosMonthKey();
+  if (business.modeBPeriod === monthKey) return business;
+  return db.updateBusiness(business.id, {
+    modeBUsedThisMonth: 0,
+    modeBPeriod: monthKey,
+  });
 }
 
 /**
@@ -115,8 +140,10 @@ export function buildBillingCatalog(pricing: PricingConfig): Record<PurchaseType
  */
 export async function getBusinessQuotaSnapshot(
   db: DatabaseRepository,
-  business: Business
+  businessInput: Business
 ): Promise<BusinessQuota> {
+  // Roll the Mode B monthly counter over if WAT month changed.
+  const business = await ensureMonthlyCounters(db, businessInput);
   const [monthlyUsed, pricing] = await Promise.all([
     db.countReceiptsSince(business.id, startOfCurrentMonthIso()),
     getPricingConfig(db),
@@ -208,6 +235,8 @@ export async function authorizeAndConsumeReceiptBilling(
   business: Business,
   hasCustomerPhone: boolean
 ): Promise<ReceiptBillingDecision> {
+  // Ensure monthly counters are current before reading balances for deduction math.
+  business = await ensureMonthlyCounters(db, business);
   const quota = await getBusinessQuotaSnapshot(db, business);
 
   if (!quota.canGenerate) {

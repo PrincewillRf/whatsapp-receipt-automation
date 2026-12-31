@@ -19,10 +19,21 @@ export function getAppBaseUrl(): string {
 }
 
 /**
- * Builds the public QR verification URL (`${APP_BASE_URL}/v/${receiptCode}`).
+ * Builds the legacy public verification URL (`${APP_BASE_URL}/v/${receiptCode}`).
+ * Receipt codes are only unique per business (every merchant can have RCP-0001),
+ * so this route is kept for already-printed QR codes but is NOT used for new
+ * QR codes or links — use {@link getPublicVerifyTokenUrl} instead.
  */
 export function getPublicVerifyUrl(receiptCode: string): string {
   return `${getAppBaseUrl()}/v/${encodeURIComponent(receiptCode)}`;
+}
+
+/**
+ * Builds the canonical, globally-unique verification URL
+ * (`${APP_BASE_URL}/verify/${verifyToken}`) backed by a 12-byte random token.
+ */
+export function getPublicVerifyTokenUrl(verifyToken: string): string {
+  return `${getAppBaseUrl()}/verify/${encodeURIComponent(verifyToken)}`;
 }
 
 /**
