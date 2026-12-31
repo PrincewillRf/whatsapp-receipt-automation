@@ -13,8 +13,13 @@ services:
         value: "₦"
       - key: FREE_MONTHLY_LIMIT
         value: "15"
+      # Pricing is seeded into app_settings (default ₦3,500) and managed in the
+      # Owner Admin UI; this only sets the code-level fallback.
       - key: PRO_MONTHLY_PRICE_NGN
-        value: "5000"
+        value: "3500"
+      # The public Simulator must stay off on the internet-facing deployment.
+      - key: SIMULATOR_ENABLED
+        value: "false"
       - key: DATABASE_URL
         sync: false
       - key: ADMIN_API_KEY

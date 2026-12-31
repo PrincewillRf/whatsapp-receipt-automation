@@ -1,36 +1,41 @@
-FROM node:22-slim
+# syntax=docker/dockerfile:1
 
+# ---- 1. Build dependencies (full install for tsc) ----
+FROM node:22-slim AS deps
 WORKDIR /app
-
 COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev || npm install --omit=dev
+RUN npm ci
 
-COPY tsconfig.json ./
-COPY src ./src
-COPY db ./db
-COPY public ./public
-COPY assets ./assets
-
-# Build TypeScript (needs devDependencies temporarily)
+# ---- 2. Compile TypeScript ----
 FROM node:22-slim AS builder
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm ci || npm install
-COPY tsconfig.json ./
-COPY src ./src
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
 RUN npm run build
 
-FROM node:22-slim
+# ---- 3. Production dependencies only ----
+FROM node:22-slim AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json* ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+# ---- 4. Runtime ----
+FROM node:22-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/node_modules ./node_modules
+
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY package.json ./
 COPY --from=builder /app/dist ./dist
 COPY db ./db
 COPY public ./public
 COPY assets ./assets
 
-RUN mkdir -p /app/data/logos /app/data/receipts
+# Writable cache for regenerated receipt PNGs and logos (ephemeral on free tiers;
+# durable logo/template data lives in Postgres).
+RUN mkdir -p /app/data/logos /app/data/receipts \
+  && chown -R node:node /app/data
+USER node
 
 EXPOSE 3000
 CMD ["node", "dist/server.js"]
