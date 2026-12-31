@@ -3,3 +3,6 @@ dist/
 data/
 .env
 *.log
+
+# Local secret notes / database connection strings
+/Neon Conn String.txt
