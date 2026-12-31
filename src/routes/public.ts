@@ -5,10 +5,9 @@ import { config } from '../config.js';
 import { getPricingConfig } from '../config/settings.js';
 import { getDb, getDbMode } from '../db/index.js';
 import {
+  completeCheckoutPayment,
   formatPaymentSuccessMessage,
   isPaystackConfigured,
-  paystackChargeMatches,
-  verifyPaystackTransaction,
 } from '../services/billing.js';
 import { getReceiptPngOrRegenerate } from '../services/botEngine.js';
 import { sendWhatsAppText } from '../services/whatsapp.js';
@@ -181,19 +180,18 @@ publicRouter.get('/checkout/:reference', async (req, res) => {
 publicRouter.post('/checkout/:reference/complete', async (req, res) => {
   const db = await getDb();
   const reference = req.params.reference;
-  const payment = await db.getPaymentByReference(reference);
-  if (!payment) {
+
+  // Sandbox orders fulfill instantly; real Paystack orders are verified
+  // server-to-server before any credits/plan are granted.
+  const completion = await completeCheckoutPayment(db, reference);
+
+  if (completion.kind === 'not_found') {
     res.status(404).send('Payment not found');
     return;
   }
 
-  // Sandbox payments are auto-fulfilled for local/testing. Real Paystack orders
-  // must be verified server-to-server (the signed Paystack webhook is the other
-  // fulfillment path) — a browser form POST alone can never grant value.
-  if (payment.provider === 'paystack') {
-    const verification = await verifyPaystackTransaction(reference);
-    if (!paystackChargeMatches(payment, verification)) {
-      res.status(402).type('html').send(`<!doctype html>
+  if (completion.kind === 'verification_failed') {
+    res.status(402).type('html').send(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Payment not verified</title>
 <style>body{font-family:system-ui,sans-serif;background:#0f172a;color:#0f172a;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}
@@ -202,16 +200,10 @@ a{display:inline-block;margin-top:16px;color:#0f766e;font-weight:700}</style></h
 <body><div class="card"><h1>Payment not verified</h1>
 <p>We could not confirm this Paystack payment yet. If you were charged, confirmation arrives automatically via webhook — please wait a moment and refresh, or contact support with reference <strong>${escapeHtml(reference)}</strong>.</p>
 <a href="/checkout/${encodeURIComponent(reference)}">← Back to checkout</a></div></body></html>`);
-      return;
-    }
-  }
-
-  const result = await db.markPaymentSuccess(reference);
-  if (!result) {
-    res.status(404).send('Payment not found');
     return;
   }
 
+  const { result } = completion;
   if (result.applied) {
     const channelCreds = await resolveWhatsAppChannel(db);
     const msg = formatPaymentSuccessMessage(result.payment, result.business);

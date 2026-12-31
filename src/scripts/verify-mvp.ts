@@ -20,7 +20,12 @@ import {
   updateAppSettings,
 } from '../config/settings.js';
 import { SqliteRepository } from '../db/sqlite.js';
-import { paystackChargeMatches, verifyPaystackSignature } from '../services/billing.js';
+import {
+  completeCheckoutPayment,
+  createBillingCheckout,
+  paystackChargeMatches,
+  verifyPaystackSignature,
+} from '../services/billing.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
 import { Resvg } from '@resvg/resvg-js';
 import { getRenderConcurrencyStats, renderReceiptPng } from '../services/receiptRenderer.js';
@@ -610,6 +615,57 @@ async function run() {
   ); // wrong business metadata
   console.log('✓ Paystack charge matcher validates status, amount, reference and business');
 
+  // 4b-3. Checkout completion gating: sandbox auto-fulfills (idempotently),
+  // while a pending Paystack order cannot self-fulfill without gateway verification.
+  const checkoutBiz = await db.createBusiness({
+    ownerPhone: '2348055550001',
+    name: 'Checkout Gating Shop',
+    currencyCode: 'NGN',
+    currencySymbol: '₦',
+    receiptPrefix: 'CHK',
+    onboardingStep: 'completed',
+  });
+
+  const sandboxPayment = await createBillingCheckout(db, checkoutBiz, 'payg_starter');
+  assert.equal(sandboxPayment.provider, 'sandbox');
+  const sandboxDone = await completeCheckoutPayment(db, sandboxPayment.reference);
+  assert.equal(sandboxDone.kind, 'completed');
+  if (sandboxDone.kind === 'completed') assert.equal(sandboxDone.result.applied, true);
+  assert.equal((await db.getBusinessById(checkoutBiz.id))!.receiptCreditsBalance, 50);
+
+  const sandboxAgain = await completeCheckoutPayment(db, sandboxPayment.reference);
+  assert.equal(sandboxAgain.kind, 'completed');
+  if (sandboxAgain.kind === 'completed') assert.equal(sandboxAgain.result.applied, false);
+  assert.equal((await db.getBusinessById(checkoutBiz.id))!.receiptCreditsBalance, 50);
+
+  const paystackRef = `SLIP-TEST-PS-${Date.now()}`;
+  await db.createPayment({
+    businessId: checkoutBiz.id,
+    reference: paystackRef,
+    provider: 'paystack',
+    amountNgn: 2000,
+    status: 'pending',
+    checkoutUrl: 'https://api.paystack.co/transaction/initialize/test',
+    planTarget: 'free',
+    purchaseType: 'payg_growth',
+    credits: 120,
+    modeBCredits: 20,
+    metadata: {
+      businessId: checkoutBiz.id,
+      ownerPhone: checkoutBiz.ownerPhone,
+      purchaseType: 'payg_growth',
+      credits: 120,
+      modeBCredits: 20,
+      planTarget: 'free',
+    },
+  });
+  const paystackDone = await completeCheckoutPayment(db, paystackRef);
+  assert.equal(paystackDone.kind, 'verification_failed');
+  assert.equal((await db.getPaymentByReference(paystackRef))!.status, 'pending');
+  // No credits granted to the Paystack order.
+  assert.equal((await db.getBusinessById(checkoutBiz.id))!.receiptCreditsBalance, 50);
+  console.log('✓ Checkout completion: sandbox auto-fulfills idempotently; Paystack requires verification');
+
   // 4c. Atomic receipt sequence numbering (concurrent owner + staff)
   const beforeSeq = (await db.getBusinessById(biz.id))!.lastReceiptSeq ?? 0;
   const concurrentReceipts = await Promise.all([
@@ -715,6 +771,46 @@ async function run() {
   assert.equal(tokenForA?.business.id, biz.id);
   assert.equal(tokenForA?.receipt.id, bizAReceipt.id);
   console.log('✓ Token verification resolves each receipt to its own tenant (code-collision safe)');
+
+  // 4d-3. The shared verification renderer must show the TRUE payment status,
+  // paid amount and balance (regression for the hardcoded "PAID" badge).
+  assert.ok(storedPart, 'expected the PART_PAID receipt to be stored');
+  const partHtml = renderVerificationHtml(storedPart!, biz);
+  assert.match(partHtml, /PART_PAID/);
+  assert.match(partHtml, /Amount Paid/);
+  assert.match(partHtml, /Balance Due/);
+  assert.match(partHtml, /30,000/);
+  assert.match(partHtml, /24,000/);
+
+  const unpaidStatusReceipt = await db.createReceipt({
+    businessId: biz.id,
+    createdByPhone: migratedOwner,
+    customerName: 'Unpaid Status Check',
+    customerPhone: null,
+    items: [{ name: 'Custom Order', quantity: 1, unitPrice: 7000, lineTotal: 7000 }],
+    subtotal: 7000,
+    discount: 0,
+    deliveryFee: 0,
+    total: 7000,
+    amountPaid: 0,
+    balanceDue: 7000,
+    paymentStatus: 'UNPAID',
+    paymentMethod: 'Transfer',
+    currencyCode: 'NGN',
+    currencySymbol: '₦',
+    rawMessage: 'unpaid status render check',
+    deliveryMode: 'mode_a',
+    showWatermark: true,
+  });
+  const unpaidHtml = renderVerificationHtml(unpaidStatusReceipt, biz);
+  assert.match(unpaidHtml, /UNPAID/);
+  assert.match(unpaidHtml, /Amount Due/);
+  assert.match(unpaidHtml, /7,000/);
+
+  const paidStatusHtml = renderVerificationHtml(bizAReceipt, biz);
+  assert.match(paidStatusHtml, /PAID/);
+  assert.doesNotMatch(paidStatusHtml, /NaN/);
+  console.log('✓ Verification HTML renders PAID / PART_PAID / UNPAID with paid and balance amounts');
 
   // 4e. Africa/Lagos (UTC+1) timezone boundaries
   // 2026-12-30T23:30:00Z == 2026-12-31T00:30:00+01:00 (WAT)

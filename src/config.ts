@@ -74,3 +74,31 @@ export const config = {
     secretKey: process.env.PAYSTACK_SECRET_KEY || '',
   },
 } as const;
+
+/**
+ * Validates the secrets required for a safe production boot.
+ * Returns a list of human-readable problems; the server treats any as fatal.
+ */
+export function getProductionConfigErrors(): string[] {
+  const errors: string[] = [];
+
+  if (!config.adminApiKey || config.adminApiKey.trim().length < 24) {
+    errors.push(
+      'ADMIN_API_KEY must be set to a random secret of at least 24 characters.'
+    );
+  }
+
+  if (!config.whatsapp.appSecret || !config.whatsapp.appSecret.trim()) {
+    errors.push(
+      'WHATSAPP_APP_SECRET must be set to your Meta App Secret so incoming webhooks can be verified.'
+    );
+  }
+
+  if (!/^postgres(?:ql)?:\/\//i.test(config.databaseUrl.trim())) {
+    errors.push(
+      'DATABASE_URL must be a valid postgres:// or postgresql:// connection string (SQLite fallback is disabled in production).'
+    );
+  }
+
+  return errors;
+}

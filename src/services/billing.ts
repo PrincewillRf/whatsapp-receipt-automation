@@ -30,7 +30,8 @@ export async function createBillingCheckout(
   const pricing = await getPricingConfig(db);
   const catalog = buildBillingCatalog(pricing);
   const item = catalog[purchaseType];
-  const reference = `SLIP-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  // 8 random bytes (16 hex chars) of entropy on top of the timestamp.
+  const reference = `SLIP-${Date.now()}-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
   const planTarget: PlanTier = item.planTarget ?? business.plan;
 
   const metadata: PaymentMetadata = {
@@ -241,4 +242,45 @@ export function verifyPaystackSignature(
   const actualBuf = Buffer.from(signatureHeader.trim().toLowerCase(), 'utf8');
   if (expectedBuf.length !== actualBuf.length) return false;
   return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+export type CheckoutCompletionResult =
+  | { kind: 'not_found' }
+  | { kind: 'verification_failed'; reason: string }
+  | {
+      kind: 'completed';
+      result: { payment: PaymentRecord; business: Business; applied: boolean };
+    };
+
+/**
+ * Single safe entry point for browser checkout completion.
+ *
+ * - `sandbox` payments (local/test only) fulfill immediately.
+ * - `paystack` payments require a successful server-to-server verification
+ *   whose amount/reference/business match the local order.
+ *
+ * The signed Paystack webhook remains the primary async fulfillment path; this
+ * exists so the browser callback can confirm a just-completed payment without
+ * trusting the form POST.
+ */
+export async function completeCheckoutPayment(
+  db: DatabaseRepository,
+  reference: string
+): Promise<CheckoutCompletionResult> {
+  const payment = await db.getPaymentByReference(reference);
+  if (!payment) return { kind: 'not_found' };
+
+  if (payment.provider === 'paystack') {
+    const verification = await verifyPaystackTransaction(reference);
+    if (!paystackChargeMatches(payment, verification)) {
+      return {
+        kind: 'verification_failed',
+        reason: verification.message || 'Paystack verification did not match this order.',
+      };
+    }
+  }
+
+  const result = await db.markPaymentSuccess(reference);
+  if (!result) return { kind: 'not_found' };
+  return { kind: 'completed', result };
 }

@@ -7,7 +7,7 @@ import {
   hasLiveWhatsAppChannel,
   seedDefaultChannelFromEnv,
 } from './channels/whatsappChannels.js';
-import { config } from './config.js';
+import { config, getProductionConfigErrors } from './config.js';
 import { ensureDefaultSettings } from './config/settings.js';
 import { getDb, getDbMode } from './db/index.js';
 import { adminRouter } from './routes/admin.js';
@@ -20,7 +20,26 @@ interface RawBodyRequest extends Request {
   rawBody?: Buffer;
 }
 
+// Last-resort guards so a stray rejected promise never silently kills a request
+// or leaves the process in an unknown state.
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] Unhandled promise rejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[process] Uncaught exception:', err);
+  setTimeout(() => process.exit(1), 250).unref();
+});
+
 async function start(): Promise<void> {
+  if (config.isProduction) {
+    const configErrors = getProductionConfigErrors();
+    if (configErrors.length > 0) {
+      throw new Error(
+        `Refusing to start — invalid production configuration:\n  - ${configErrors.join('\n  - ')}`
+      );
+    }
+  }
+
   const db = await getDb();
   await ensureDefaultSettings(db);
   const seededChannel = await seedDefaultChannelFromEnv(db);
@@ -31,16 +50,8 @@ async function start(): Promise<void> {
   }
   const waLive = await hasLiveWhatsAppChannel(db);
 
-  if (config.isProduction) {
-    if (!config.adminApiKey) {
-      console.warn('⚠️  ADMIN_API_KEY is not set — /api/admin/* will fail closed (503).');
-    }
-    if (!config.whatsapp.appSecret) {
-      console.warn('⚠️  WHATSAPP_APP_SECRET is not set — WhatsApp webhook events will be rejected.');
-    }
-    if (config.whatsapp.verifyToken === 'slipbot-verify-token') {
-      console.warn('⚠️  WHATSAPP_VERIFY_TOKEN is still the built-in default — set a unique token.');
-    }
+  if (config.isProduction && config.whatsapp.verifyToken === 'slipbot-verify-token') {
+    console.warn('⚠️  WHATSAPP_VERIFY_TOKEN is still the built-in default — set a unique token.');
   }
 
   const app = express();
@@ -93,10 +104,18 @@ async function start(): Promise<void> {
     standardHeaders: 'draft-7',
     legacyHeaders: false,
   });
+  const checkoutLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 40,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: 'Too many checkout attempts. Please wait and try again.' },
+  });
 
   app.use('/api', apiLimiter);
   app.use('/webhooks', webhookLimiter);
-  app.use(['/v', '/verify', '/checkout'], publicVerifyLimiter);
+  app.use(['/v', '/verify'], publicVerifyLimiter);
+  app.use('/checkout', checkoutLimiter);
 
   app.use('/webhooks', webhooksRouter);
   app.use('/api/admin', adminLimiter, adminRouter);
@@ -104,10 +123,42 @@ async function start(): Promise<void> {
   app.use('/', publicRouter);
 
   const publicDir = path.resolve(process.cwd(), 'public');
-  app.use(express.static(publicDir, { maxAge: '1h' }));
 
-  app.get('*', (_req, res) => {
+  // Self-hosted Inter (woff/woff2) served from the installed @fontsource package.
+  const interFontsDir = path.resolve(process.cwd(), 'node_modules/@fontsource/inter/files');
+  app.use(
+    '/fonts/inter',
+    express.static(interFontsDir, { maxAge: '30d', immutable: true })
+  );
+
+  // The full operator console (WhatsApp Simulator + Owner Admin SPA).
+  app.get('/admin-console', (_req, res) => {
     res.sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  // Production root is a lightweight public landing + receipt-lookup page;
+  // in development the root is the full Simulator/Admin SPA.
+  app.get('/', (_req, res) => {
+    res.sendFile(path.join(publicDir, config.isProduction ? 'landing.html' : 'index.html'));
+  });
+
+  // Keep the SPA off the predictable /index.html URL in production.
+  app.get('/index.html', (_req, res) => {
+    if (config.isProduction) {
+      res.redirect('/admin-console');
+      return;
+    }
+    res.sendFile(path.join(publicDir, 'index.html'));
+  });
+
+  app.use(express.static(publicDir, { maxAge: '1h', index: false }));
+
+  app.get('*', (req, res) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/webhooks/')) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.sendFile(path.join(publicDir, config.isProduction ? 'landing.html' : 'index.html'));
   });
 
   app.use(
