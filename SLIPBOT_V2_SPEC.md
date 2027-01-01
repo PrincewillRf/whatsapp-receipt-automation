@@ -2,6 +2,8 @@
 
 This document outlines the technical tasks for expanding `whatsapp-receipt-automation` after the official v1 launch to support informal credit tracking, partial payments, and automated WhatsApp debt reminders.
 
+> **📊 Implementation progress (what already exists in v1 code vs. what is missing) is tracked in [`STATUS.md` §6 — SlipBot v2 spec progress matrix](./STATUS.md#6-slipbot-v2-spec-progress-matrix).** Several items — partial-payment math, `amount_paid`/`balance_due` columns, bank details, status badges, and unified verification pages — are already shipped under names like `PART_PAID` and `SET BANK`.
+
 ## 1. Database Schema (`db/schema.postgres.sql` and `src/db/`)
 
 Keep all schema changes additive (`ADD COLUMN IF NOT EXISTS`) so live production data stays intact.

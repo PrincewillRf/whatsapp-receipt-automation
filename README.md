@@ -2,6 +2,8 @@
 
 A single centralized backend that lets **WhatsApp-first businesses** generate crisp, branded **PNG receipts** simply by texting a sale — zero websites, zero apps, zero dashboards for your customers.
 
+> 📊 **[`STATUS.md`](./STATUS.md) — current build/test/deploy status, Phase-1 security fixes, and the item-by-item SlipBot v2 progress matrix.**
+
 ## ⚠️ Production Data Safety & Schema Migration Rules (Read Before Editing)
 
 Future developers and AI coding assistants **MUST NOT** violate the following rules in production:
