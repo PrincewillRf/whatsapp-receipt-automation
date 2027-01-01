@@ -4,7 +4,7 @@
 >
 > - **Last updated:** 2027-01-01
 > - **Repository:** [PrincewillRf/whatsapp-receipt-automation](https://github.com/PrincewillRf/whatsapp-receipt-automation)
-> - **Current pushed HEAD:** `9a5471c` on `main`
+> - **Current pushed HEAD:** `f51a4d7` on `main`
 > - **Product:** SlipBot — multi-tenant, WhatsApp-first branded PNG receipt / invoice bot (Node 22 + TypeScript + Express + Satori/Resvg + Postgres/SQLite)
 
 ---
@@ -14,13 +14,13 @@
 | Area | Status | Notes |
 | --- | --- | --- |
 | Core v1 product (receipts, templates, parser, billing, admin) | ✅ Built | ~12k LOC, 4 receipt templates, dual DB adapters, admin SPA |
-| TypeScript build (`npm run build`) | ✅ Passing | Strict `tsc`, 0 errors at `9a5471c` |
+| TypeScript build (`npm run build`) | ✅ Passing | Strict `tsc`, 0 errors at `f51a4d7` |
 | Verification suite (`npm test`) | ✅ Passing | Full `verify-mvp.ts` suite green, incl. new security/billing tests |
 | Dependency audit (`npm audit`) | ✅ 0 vulnerabilities | zod 4.6.7, satori 0.67.2, express 4.21 |
 | Phase-1 security / billing / trust lockdown | ✅ Code complete & pushed | Commits `89a588c`, `d84ecf3`, `9a5471c` |
 | Production deployment (Render + Neon) | ⚠️ **Not verified by the build** | Code is pushed; required env vars must be set **before** the next deploy or the app now refuses to boot |
 | SlipBot **v2** credit/debt/reminders spec | 🟡 **~40% already exists** | Partial payments, invoices, bank details, status badges, balances already shipped; **OWING / partial SETTLE / due dates / reminder worker still missing** (see §6) |
-| CI workflow | ⚠️ File ready, **not pushed** | `.github/workflows/ci.yml` is local/untracked — GitHub token lacks the `workflow` scope (see §9) |
+| CI workflow | ✅ **Live & passing** | `.github/workflows/ci.yml` pushed (`f51a4d7`); first GitHub Actions run on `main` **succeeded** (build + full test suite, ~41s) |
 
 **Bottom line:** the v1 product and the P0/P1 lockdown are finished, tested, and on `main`. The next engineering phase is the v2 informal-credit loop (debtor ledger + partial settlement + automated reminders).
 
@@ -189,8 +189,8 @@ Compared against [`SLIPBOT_V2_SPEC.md`](./SLIPBOT_V2_SPEC.md). Note the codebase
 - No background queue: WhatsApp processing runs inline after the webhook's 200 ack; Meta retries are de-duplicated via `processed_webhooks`, but long render bursts rely on the in-process render queue (cap 2).
 - Receipt PNGs are cached on local disk and regenerated on miss; logos now live in Postgres, but PNGs/templates can grow DB size — move blobs to Cloudflare R2/S3 at scale.
 - No HTTP-level/Supertest tests and no browser E2E; the suite tests services, parsers, DB adapters, and renderers directly.
-- SQLite and Postgres adapters are maintained by hand (some drift risk); CI currently runs the SQLite suite only.
-- CI workflow file is written but **not pushed** (token `workflow` scope).
+- SQLite and Postgres adapters are maintained by hand (some drift risk); CI currently runs the SQLite-backed suite only (no Postgres service container yet).
+- CI runs on GitHub-hosted runners; branch protection / required checks are not configured yet.
 
 **Product gaps**
 - No inventory/stock deduction, no customer ledger/statements, no CSV/accounting export, no proactive daily sales digest, no `wa.me` deep links on verification pages.
@@ -221,19 +221,14 @@ Pushed commits on `main` (newest first):
 
 | Commit | Description |
 | --- | --- |
+| `f51a4d7` | Add GitHub Actions CI workflow (build + `verify-mvp` suite) — first run **passed** |
+| `056dcad` | Add `STATUS.md` + README/spec links |
 | `9a5471c` | Production landing/lookup, fatal config guards, `completeCheckoutPayment`, self-hosted Inter, new tests |
 | `d84ecf3` | Hardened multi-stage Dockerfile, `.dockerignore`, Render config |
 | `89a588c` | Phase-1 security/billing/verification/reliability/dependency overhaul |
 | `498c5ae` | Ignore `Neon Conn String.txt` |
 | `5ea2029` | Add `SLIPBOT_V2_SPEC.md` |
 
-**Unpushed:** `.github/workflows/ci.yml` exists locally as an untracked file. To push it:
-```powershell
-& "C:\Program Files\GitHub CLI\gh.exe" auth refresh -h github.com -s workflow
-cd C:\Users\USER\Desktop\SlipBot
-git add .github/workflows/ci.yml
-git commit -m "ci: add GitHub Actions workflow (build + verify-mvp suite)"
-git push
-```
+**CI/CD:** `.github/workflows/ci.yml` is pushed and runs `npm ci` → `npm run build` → `npm test` on every push/PR to `main` (public repo = free Actions minutes). The `workflow` OAuth scope was granted via `gh auth refresh` on 2027-01-01.
 
 **Secret hygiene:** `Neon Conn String.txt` has never been committed (verified via full-history `git log --all`); it is now git-ignored. If the Desktop is synced by OneDrive or the string was ever shared, rotate the Neon password as a precaution.
