@@ -73,6 +73,8 @@ SlipBot keeps business rules inside small, single-responsibility modules with fu
 
 **Auto-filled client forms (`mapped_form`):** for a designed blank form with labeled blanks and a grid, add a normalized coordinate profile (fields as fractions of the reference image) in `src/services/mappedTemplateRenderer.ts` and a reference image under `assets/templates/`. Uploads are auto-matched by the 64-bit dHash in `src/services/templateImage.ts` (`imageDHash`/`hexHashDistance`); a match activates the profile without manual setup. The classic 7-row Receipt sheet is the built-in `classic-receipt-form-v1` profile. Orders with more than 7 item rows automatically fall back to a flowing layout so no lines are dropped. Filled values use the bundled OFL **Patrick Hand** handwriting face (with Liberation/DejaVu fallbacks for the ₦ glyph).
 
+**Zero-setup for arbitrary client forms:** if an uploaded form does not match a built-in profile, `src/services/templateMapper.ts` asks a multimodal model once to locate its blanks/table grid, validates and clamps the returned coordinates into the same field-map schema, and persists the map on the business (`template_field_map`) — every later receipt then renders deterministically with no further AI calls. Set **`GEMINI_API_KEY`** (free key from Google AI Studio; model defaults to `gemini-2.0-flash`) or reuse **`OPENAI_API_KEY`** with the vision-capable `gpt-4o-mini`. With no key, a failed call, or a low-confidence/incomplete map, the upload safely uses the clean letterhead layout — a broken receipt is never emitted.
+
 ## Quick Start (Zero API Keys Needed)
 
 ```bash

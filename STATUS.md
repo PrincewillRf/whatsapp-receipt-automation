@@ -4,7 +4,7 @@
 >
 > - **Last updated:** 2027-01-01
 > - **Repository:** [PrincewillRf/whatsapp-receipt-automation](https://github.com/PrincewillRf/whatsapp-receipt-automation)
-> - **Current pushed HEAD:** `0e499fc` on `main`
+> - **Current pushed HEAD:** `edb989b` on `main`
 > - **Product:** SlipBot — multi-tenant, WhatsApp-first branded PNG receipt / invoice bot (Node 22 + TypeScript + Express + Satori/Resvg + Postgres/SQLite)
 
 ---
@@ -20,13 +20,13 @@
 | Phase-1 security / billing / trust lockdown | ✅ Code complete & pushed | Commits `89a588c`, `d84ecf3`, `9a5471c` |
 | Production deployment (Render + Neon) | ⚠️ **Not verified by the build** | Code is pushed; required env vars must be set **before** the next deploy or the app now refuses to boot |
 | SlipBot **v2** credit/debt/reminders spec | 🟡 **~40% already exists** | Partial payments, invoices, bank details, status badges, balances already shipped; **OWING / partial SETTLE / due dates / reminder worker still missing** (see §6) |
-| Client designed-form auto-fill ("cashier mode") | ✅ **Shipped & pushed** (`0e499fc`) | Classic blank Receipt form auto-recognized (dHash) and filled at calibrated coordinates (`mapped_form`) in cashier handwriting with a verify QR; persists until template change/clear |
+| Client designed-form auto-fill ("cashier mode") | ✅ **Shipped & pushed** (`edb989b`) | Known classic form auto-recognized (dHash); **arbitrary new forms auto-mapped by vision AI** when `GEMINI_API_KEY`/`OPENAI_API_KEY` is set, else safe letterhead fallback. Filled in cashier handwriting with a verify QR; persists until template change/clear |
 | Parser accuracy + INV numbering | ✅ **Shipped & pushed** (`ee5afc5`) | Comma-less multi-item orders, trailing channel words, inline/trailing customer names fixed; invoices now use a separate `INV-####` sequence |
 | CI workflow | ✅ **Live & passing** | `.github/workflows/ci.yml` on every push/PR; first `main` run **succeeded** (build + full suite, ~41s) |
 
 ---
 
-## 🆕 Latest changes (2027-01-01, commits `ee5afc5` → `0e499fc`)
+## 🆕 Latest changes (2027-01-01, commits `ee5afc5` → `edb989b`)
 
 - **Cashier-fill templates (`mapped_form`):** new `src/services/mappedTemplateRenderer.ts` composites live values onto an uploaded blank form at normalized field coordinates (header/customer fields, 7-row item grid, totals, notes). The classic Receipt sheet ships as a built-in profile (`assets/templates/classic-receipt-form.jpg` + field map). Uploads are fingerprinted with a 64-bit dHash (`imageDHash`/`hexHashDistance` in `templateImage.ts`); a match auto-activates the mode and stores `template_profile` (new additive DB column). Otherwise uploads use the clean letterhead layout. Mode persists until `UPDATE TEMPLATE` / `CLEAR TEMPLATE`. Verified end-to-end with a real order (RCP-0010) and a regression test.
 - **Parser fixes:** split comma-less merged items on embedded quantity markers; strip leftover payment-channel filler (`…78k Transfer` after OPay extraction); recognize `name -Emeka` and trailing `,Emeka`; a follow-up `Customer:/Name:/Phone:` message now amends the pending confirmation draft.
@@ -36,6 +36,8 @@
 - **Form calibration (`08f4327`):** field coordinates re-measured from the form's actual pixel rule lines (Name/Phone/Notes/table baselines and right-aligned totals); fill typeface switched from DejaVu to **Liberation Sans** (Arial-metric, matching the form's bold labels) with DejaVu retained only for the ₦ glyph.
 - **Cashier handwriting + QR (`0e499fc`):** filled values now use the bundled OFL **Patrick Hand** handwriting font for a human-cashier look; a scannable verification QR (short `/v/<code>` URL, generated with the existing `qrcode` dependency) plus a **SCAN** label is composited into the empty gap between the Notes box and totals.
 - **Overflow safety (`87652ff`):** the classic form has a fixed 7-row grid; orders with more items automatically fall back to the flowing standard layout so no line is silently dropped.
+- **Handwriting + QR (`0e499fc`):** filled values use the bundled OFL **Patrick Hand** font; a scannable verification QR + SCAN label is composited into the form's center gap.
+- **🤖 Automatic mapping for arbitrary forms (`edb989b`):** new `src/services/templateMapper.ts` sends an unrecognized uploaded form once to a multimodal model (**Gemini** via `GEMINI_API_KEY`/`GOOGLE_API_KEY`, or **OpenAI vision** via the existing `OPENAI_API_KEY` + `gpt-4o-mini`) and normalizes the returned field/table boxes into the renderer's map. The map is persisted in the new additive `template_field_map` column and every later receipt renders without another AI call. Missing key / API failure / low-confidence or incomplete mapping safely falls back to the clean letterhead layout. Built-in dHash profile matching stays instant/free for known forms.
 
 **Bottom line:** the v1 product and the P0/P1 lockdown are finished, tested, and on `main`. The next engineering phase is the v2 informal-credit loop (debtor ledger + partial settlement + automated reminders).
 
@@ -210,7 +212,7 @@ Compared against [`SLIPBOT_V2_SPEC.md`](./SLIPBOT_V2_SPEC.md). Note the codebase
 **Product gaps**
 - No inventory/stock deduction, no customer ledger/statements, no CSV/accounting export, no proactive daily sales digest, no `wa.me` deep links on verification pages.
 - Pro subscription is a 30-day entitlement granted by one-time Paystack charge — **recurring Paystack Subscriptions are not wired** (renewal is manual today).
-- **Mapped client forms:** one calibrated profile ships today (the classic 489×693, 7-row Receipt sheet). A distinctly different form geometry needs a one-time coordinate profile (or the planned drag-and-drop Admin mapper). Orders with **>7 item rows** automatically fall back to the flowing standard layout. The classic form has no native Paid/Balance/Bank/QR slots, so payment status/balance/verify-code are written into **Notes** and the verify QR is composited into the empty center gap.
+- **Mapped client forms:** one hand-calibrated profile ships built-in (the classic 489×693, 7-row Receipt sheet). Other form geometries are auto-mapped by the vision provider **only when an API key is configured** (`GEMINI_API_KEY` free tier recommended, or `OPENAI_API_KEY`); without a key, unknown designs use the clean letterhead layout until a profile is added. Vision coordinates are approximate on unusual layouts — the safe fallback prevents broken output, and a future drag-and-drop Admin mapper remains the manual refinement path. Orders with **>7 item rows** automatically fall back to the flowing standard layout. The classic form has no native Paid/Balance/Bank/QR slots, so payment status/balance/verify-code are written into **Notes** and the verify QR is composited into the empty center gap.
 
 ---
 
@@ -237,6 +239,7 @@ Pushed commits on `main` (newest first):
 
 | Commit | Description |
 | --- | --- |
+| `edb989b` | Vision-AI auto-mapping for arbitrary uploaded forms (`templateMapper` + `template_field_map`) |
 | `0e499fc` | Cashier handwriting font (Patrick Hand) + verification QR on mapped forms |
 | `08f4327` | Pixel-calibrated form coordinates; Liberation Sans fill typeface |
 | `87652ff` | Mapped forms with >7 items fall back to flowing layout |
