@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS businesses (
   receipt_prefix TEXT NOT NULL DEFAULT 'RCP',
   next_receipt_seq INTEGER NOT NULL DEFAULT 1,
   last_receipt_seq INTEGER NOT NULL DEFAULT 0,
+  invoice_prefix TEXT NOT NULL DEFAULT 'INV',
+  last_invoice_seq INTEGER NOT NULL DEFAULT 0,
   footer_note TEXT NOT NULL DEFAULT '',
   accent_color TEXT NOT NULL DEFAULT '#0F766E',
   template_key TEXT NOT NULL DEFAULT 'modern',
@@ -58,6 +60,9 @@ CREATE TABLE IF NOT EXISTS businesses (
 -- Safe idempotent upgrades for existing deployments
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS last_receipt_seq INTEGER NOT NULL DEFAULT 0;
 UPDATE businesses SET last_receipt_seq = GREATEST(0, next_receipt_seq - 1) WHERE last_receipt_seq = 0 AND next_receipt_seq > 1;
+-- Separate invoice numbering (INV-####) from receipt numbering (RCP-####).
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS invoice_prefix TEXT NOT NULL DEFAULT 'INV';
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS last_invoice_seq INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS template_key TEXT NOT NULL DEFAULT 'modern';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS custom_template_bg TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS signature_image TEXT;

@@ -284,6 +284,32 @@ export function extractFee(
 
 /** Extracts customer name from natural WhatsApp patterns ("Ada bought ...", "... to Ada", "Ada - ..."). */
 export function extractCustomerName(text: string): { customerName: string; stripped: string } {
+  // Pattern 0a: explicit inline label anywhere in the message, including a
+  // trailing comma clause: "...Transfer confirmed., name -Emeka" / "name: Emeka".
+  const inlineLabel = text.match(
+    /(?:^|[\s,;])(?:customer\s*name|customer|buyer|client|name)\s*[:\-–—]\s*([A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,2})(?=\s*(?:[,;.]|$))/i
+  );
+  if (inlineLabel && inlineLabel[1]) {
+    const name = titleCase(inlineLabel[1].trim());
+    if (!/^(?:phone|number|order|item|items|address)$/i.test(name)) {
+      return { customerName: name, stripped: text.replace(inlineLabel[0], ' ') };
+    }
+  }
+
+  // Pattern 0b: bare capitalized name appended after a payment-confirmed sale,
+  // e.g. "...Game console 78k Transfer confirmed.,Emeka".
+  if (/(?:confirm|paid|transfer|opay|palmpay|moniepoint|cash|pos|\d{2,}k|\d{4,})/i.test(text)) {
+    const trailingName = text.match(/,\s*([A-Z][a-z]{2,20}(?:\s+[A-Z][a-z]{2,20})?)\s*\.?\s*$/);
+    if (trailingName && trailingName[1]) {
+      const candidate = trailingName[1].trim();
+      const stopWords =
+        /^(?:Transfer|Opay|Palmpay|Moniepoint|Kuda|Cash|Card|Pos|Ussd|Confirmed|Payment|Paid|Total|Balance|Deposit|Delivery|Discount|Receipt|Invoice|Customer|Name|Lagos|Abuja|Kano|Ibadan|Lekki|Ikeja|Enugu|Aba|Onitsha|Port|Harcourt|Owerri|Benin|Warri|Asaba|Abakaliki)$/i;
+      if (!stopWords.test(candidate)) {
+        return { customerName: titleCase(candidate), stripped: text.replace(trailingName[0], ' ') };
+      }
+    }
+  }
+
   // Pattern 1: "Ada Obi bought ..." / "Chidi Eze paid for ..."
   const boughtMatch = text.match(
     /^([A-Za-z][A-Za-z'’-]+(?:\s+[A-Za-z][A-Za-z'’-]+){0,3})\s+(?:just\s+)?(?:bought|purchased|ordered|paid\s+for|got|picked\s+up|carry)\s+(.+)$/i

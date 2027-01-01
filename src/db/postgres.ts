@@ -463,18 +463,24 @@ export class PostgresRepository implements DatabaseRepository {
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
-      const bizRes = await client.query(
-        `UPDATE businesses
-         SET last_receipt_seq = last_receipt_seq + 1,
-             next_receipt_seq = last_receipt_seq + 2,
-             updated_at = NOW()
-         WHERE id = $1
-         RETURNING receipt_prefix, last_receipt_seq AS seq`,
-        [input.businessId]
-      );
+      const isInvoiceSeries = input.numberSeries === 'INV';
+      const sequenceQuery = isInvoiceSeries
+        ? `UPDATE businesses
+           SET last_invoice_seq = last_invoice_seq + 1,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING invoice_prefix AS prefix, last_invoice_seq AS seq`
+        : `UPDATE businesses
+           SET last_receipt_seq = last_receipt_seq + 1,
+               next_receipt_seq = last_receipt_seq + 2,
+               updated_at = NOW()
+           WHERE id = $1
+           RETURNING receipt_prefix AS prefix, last_receipt_seq AS seq`;
+      const bizRes = await client.query(sequenceQuery, [input.businessId]);
       if (!bizRes.rows[0]) throw new Error(`Business not found: ${input.businessId}`);
 
-      const prefix = String(bizRes.rows[0].receipt_prefix || 'RCP').toUpperCase();
+      const fallbackPrefix = isInvoiceSeries ? 'INV' : 'RCP';
+      const prefix = String(bizRes.rows[0].prefix || fallbackPrefix).toUpperCase();
       const seq = Number(bizRes.rows[0].seq || 1);
       const receiptNumber = `${prefix}-${String(seq).padStart(4, '0')}`;
       const id = generateId('rcp');

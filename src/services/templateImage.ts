@@ -60,6 +60,17 @@ function detectImageSize(buf: Buffer): { width: number; height: number } | null 
   return readPngSize(buf) ?? readJpegSize(buf);
 }
 
+/** Reads pixel dimensions from a `data:image/...;base64,` URI (PNG/JPEG). */
+export function dataUriDimensions(dataUri: string): { width: number; height: number } | null {
+  const match = /^data:[^;]+;base64,([\s\S]+)$/.exec(dataUri);
+  if (!match) return null;
+  try {
+    return detectImageSize(Buffer.from(match[1].replace(/\s/g, ''), 'base64'));
+  } catch {
+    return null;
+  }
+}
+
 function detectMimeFromBuffer(buf: Buffer, fallbackMime: string): string {
   if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     return 'image/png';

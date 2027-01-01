@@ -202,6 +202,38 @@ async function run() {
   assert.equal(UNPARSEABLE_SALE_HINT.split('\n').length, 2);
   console.log('✓ Parser Test 11 (zero-OpenAI deterministic fallback + 2-line hint)');
 
+  // Parser Test 12: comma-less merged items, trailing channel filler, and
+  // inline/trailing customer names (the exact user-reported failures).
+  const merged = parseSaleMessageDeterministic(
+    '2x Sneakers @ 2k each 1x Socks 1.9k,Game console 78k Transfer confirmed., name -Emeka'
+  );
+  assert.equal(merged.customerName, 'Emeka');
+  const mergedNames = merged.items.map((i) => i.name.toLowerCase());
+  assert.ok(mergedNames.some((n) => n.includes('sneakers')), 'Sneakers split out');
+  assert.ok(mergedNames.some((n) => n.includes('socks')), 'Socks split out');
+  assert.ok(mergedNames.some((n) => n.includes('game console')), 'Game console parsed despite trailing Transfer');
+  const mergedSneakers = merged.items.find((i) => /sneakers/i.test(i.name))!;
+  assert.equal(mergedSneakers.quantity, 2);
+  assert.equal(mergedSneakers.lineTotal, 4000);
+  const mergedConsole = merged.items.find((i) => /game console/i.test(i.name))!;
+  assert.equal(mergedConsole.lineTotal, 78000);
+  assert.equal(
+    merged.items.reduce((s, i) => s + i.lineTotal, 0),
+    83900
+  );
+
+  const trailingName = parseSaleMessageDeterministic(
+    '2x Sneakers @ 2k each 1x Socks 1.9k,Game console 78k Transfer confirmed.,Emeka'
+  );
+  assert.equal(trailingName.customerName, 'Emeka');
+
+  const henry = parseSaleMessageDeterministic(
+    'Henry Bought 2x Sneakers @ 2k each 1x Socks 1.9k,Game console 78k Transfer opay confirmed.,'
+  );
+  assert.equal(henry.customerName, 'Henry');
+  assert.ok(henry.items.some((i) => /game console/i.test(i.name)));
+  console.log('✓ Parser Test 12 (merged items, channel filler, inline/trailing names)');
+
   // 2. End-to-End Multi-Tenant Bot Flow on Isolated Test DB
   const tmpDir = path.resolve(process.cwd(), 'data/verify');
   fs.mkdirSync(tmpDir, { recursive: true });
@@ -480,6 +512,8 @@ async function run() {
   assert.equal(r[0].receipt?.amountPaid, 0);
   assert.equal(r[0].receipt?.balanceDue, 53000);
   const invCode: string = r[0].receipt!.receiptNumber;
+  // Invoices use the separate INV-#### sequence; direct sales stay RCP-####.
+  assert.match(invCode, /^INV-\d{4}$/);
   assert.equal(
     r[0].receipt?.verifyUrl,
     getPublicVerifyTokenUrl(r[0].receipt!.verifyToken)

@@ -29,9 +29,21 @@ export { UNPARSEABLE_SALE_HINT } from './constants.js';
  *   - "2 sneakers 50k total" / "2 sneakers for 50k"  -> qty 2, unit 25000, lineTotal 50000
  */
 function parseSingleItemSegment(rawSegment: string): ReceiptItem | null {
-  const seg = rawSegment
+  let seg = rawSegment
     .replace(/^[\s,;•\-–—]+|[\s,;•\-–—.]+$/g, '')
     .replace(/^(?:sold|bought|paid\s+for|item[:\s]*|abeg\s+)\s*/i, '')
+    .trim();
+
+  if (!seg) return null;
+
+  // Remove payment-channel / confirmation filler left attached to an item after
+  // channel extraction (e.g. "Game console 78k Transfer" -> "Game console 78k").
+  seg = seg
+    .replace(
+      /\b(?:transfer|trf|nibss|opay|o[\s-]?pay|palmpay|palm[\s-]?pay|moniepoint|monie[\s-]?point|kuda|paystack|flutterwave|monnify|ussd|pos|card|cash|confirmed|payment|paid)\b/gi,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
     .trim();
 
   if (!seg) return null;
@@ -242,7 +254,15 @@ export function parseSaleMessageDeterministic(rawMessage: string): ParsedSale {
     .replace(/^[\s,.;:\-–—]+|[\s,.;:\-–—]+$/g, '')
     .trim();
 
-  const normalizedItemsText = stripNumberCommas(itemsText);
+  let normalizedItemsText = stripNumberCommas(itemsText);
+
+  // Split items that were written without a separating comma but introduce a
+  // new quantity marker, e.g. "2x Sneakers @ 2k each 1x Socks 1.9k"
+  // -> "2x Sneakers @ 2k each" + "1x Socks 1.9k".
+  normalizedItemsText = normalizedItemsText.replace(
+    /\s+(?=\d+(?:\.\d+)?\s*(?:x|×|pcs?|pieces?|pairs?|packs?|units?|bottles?|boxes?)\s+[A-Za-z])/gi,
+    ', '
+  );
 
   const segments = normalizedItemsText
     .split(/\s*(?:,|;|\+|\band\b|&|\.\s+(?=\d|[A-Za-z]))\s*/i)

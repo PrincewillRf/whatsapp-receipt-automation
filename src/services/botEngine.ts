@@ -16,7 +16,7 @@ import {
 import { config } from '../config.js';
 import { getPricingConfig } from '../config/settings.js';
 import type { DatabaseRepository, UpdateBusinessInput } from '../db/repository.js';
-import { detectPaymentMethod } from '../parser/extractors.js';
+import { detectPaymentMethod, preprocessMultilineOrder } from '../parser/extractors.js';
 import {
   computePaymentBreakdown,
   looksLikeSaleMessage,
@@ -425,6 +425,9 @@ async function generateAndDeliverReceipt(
       rawMessage,
       deliveryMode: decision.deliveryMode,
       showWatermark: decision.showWatermark,
+      // The INVOICE command issues the separate INV-#### sequence; ordinary
+      // sales (including credit/part-paid sales) stay on RCP-####.
+      numberSeries: options?.forceUnpaid ? 'INV' : 'RCP',
     });
 
     pngBuffer = await renderReceiptPng(receipt, activeBusiness);
@@ -1056,6 +1059,44 @@ export async function handleIncomingBotMessage(
       await db.updateBusiness(business.id, { pendingAction: { type: 'none' } });
       return finalize([textReply(sender, 'Draft discarded. Send the corrected sale whenever ready.')]);
     }
+
+    // While a draft is pending, let the merchant amend customer name/phone
+    // (e.g. a follow-up "Customer: Emeka" or "Phone: 0803...").
+    const pre = preprocessMultilineOrder(text);
+    const inlineNameMatch = text.match(
+      /(?:customer\s*name|customer|buyer|client|name)\s*[:\-–—]\s*([A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,2})/i
+    );
+    const amendName =
+      pre.customerName ||
+      (inlineNameMatch?.[1]
+        ? inlineNameMatch[1]
+            .trim()
+            .toLowerCase()
+            .replace(/\b\w/g, (c) => c.toUpperCase())
+        : null);
+    const amendPhone = pre.customerPhone;
+
+    if (amendName || amendPhone) {
+      const amendedDraft: ParsedSale = { ...draft };
+      if (amendName) amendedDraft.customerName = amendName;
+      if (amendPhone) amendedDraft.customerPhone = amendPhone;
+      await db.updateBusiness(business.id, {
+        pendingAction: { type: 'confirm_sale', draft: amendedDraft },
+      });
+      const changes = [
+        amendName ? `customer *${amendName}*` : '',
+        amendPhone ? `phone *${formatDisplayPhone(amendPhone)}*` : '',
+      ]
+        .filter(Boolean)
+        .join(' and ');
+      return finalize([
+        textReply(
+          sender,
+          `✅ Updated ${changes} on the draft.\nReply *YES* to generate the receipt, or *NO* to discard.`
+        ),
+      ]);
+    }
+
     // Otherwise fall through and parse as a fresh message/command
     await db.updateBusiness(business.id, { pendingAction: { type: 'none' } });
   }

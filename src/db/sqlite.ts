@@ -95,6 +95,8 @@ export class SqliteRepository implements DatabaseRepository {
         receipt_prefix TEXT NOT NULL DEFAULT 'RCP',
         next_receipt_seq INTEGER NOT NULL DEFAULT 1,
         last_receipt_seq INTEGER NOT NULL DEFAULT 0,
+        invoice_prefix TEXT NOT NULL DEFAULT 'INV',
+        last_invoice_seq INTEGER NOT NULL DEFAULT 0,
         footer_note TEXT NOT NULL DEFAULT '',
         accent_color TEXT NOT NULL DEFAULT '#0F766E',
         template_key TEXT NOT NULL DEFAULT 'modern',
@@ -217,6 +219,8 @@ export class SqliteRepository implements DatabaseRepository {
 
     // Safe column upgrades for pre-existing local SQLite databases
     this.ensureColumn('businesses', 'last_receipt_seq', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('businesses', 'invoice_prefix', "TEXT NOT NULL DEFAULT 'INV'");
+    this.ensureColumn('businesses', 'last_invoice_seq', 'INTEGER NOT NULL DEFAULT 0');
     this.db.exec(
       'UPDATE businesses SET last_receipt_seq = MAX(0, next_receipt_seq - 1) WHERE last_receipt_seq = 0 AND next_receipt_seq > 1;'
     );
@@ -708,22 +712,29 @@ export class SqliteRepository implements DatabaseRepository {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const now = new Date().toISOString();
-      const bizRow = this.db
-        .prepare(
-          `UPDATE businesses
+      const isInvoiceSeries = input.numberSeries === 'INV';
+      const sequenceSql = isInvoiceSeries
+        ? `UPDATE businesses
+           SET last_invoice_seq = last_invoice_seq + 1,
+               updated_at = ?
+           WHERE id = ?
+           RETURNING invoice_prefix AS prefix, last_invoice_seq AS seq`
+        : `UPDATE businesses
            SET last_receipt_seq = last_receipt_seq + 1,
                next_receipt_seq = last_receipt_seq + 2,
                updated_at = ?
            WHERE id = ?
-           RETURNING receipt_prefix, last_receipt_seq`
-        )
+           RETURNING receipt_prefix AS prefix, last_receipt_seq AS seq`;
+      const bizRow = this.db
+        .prepare(sequenceSql)
         .get(now, input.businessId) as Record<string, unknown> | undefined;
       if (!bizRow) {
         throw new Error(`Business not found: ${input.businessId}`);
       }
 
-      const prefix = String(bizRow.receipt_prefix || 'RCP').toUpperCase();
-      const seq = Number(bizRow.last_receipt_seq || 1);
+      const fallbackPrefix = isInvoiceSeries ? 'INV' : 'RCP';
+      const prefix = String(bizRow.prefix || fallbackPrefix).toUpperCase();
+      const seq = Number(bizRow.seq || 1);
       const receiptNumber = `${prefix}-${String(seq).padStart(4, '0')}`;
       const id = generateId('rcp');
       const verifyToken = generateVerifyToken();

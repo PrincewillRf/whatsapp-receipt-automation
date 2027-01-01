@@ -8,6 +8,7 @@ import { config } from '../config.js';
 import type { Business, Receipt, TemplateKey } from '../types.js';
 import { formatMoney } from '../utils/currency.js';
 import { storage } from './storage.js';
+import { dataUriDimensions } from './templateImage.js';
 
 interface FontConfig {
   name: string;
@@ -1323,6 +1324,17 @@ function buildCustomBgLayout(ctx: RenderContext): { vnode: VNode; width: number;
   const bankNode = buildBankDetailsBlock(ctx);
   const wmNode = buildWatermark(ctx);
 
+  // The uploaded artwork is treated as the client's branded template/header.
+  // It is shown COMPLETE (contained, never cropped) in its own zone, and the
+  // live receipt data renders on a plain white sheet below it — so a client
+  // upload that already contains a formal receipt design can never overlap or
+  // double-render against the dynamic content (the previous absolute
+  // full-bleed + translucent overlay caused the "noisy receipt" complaint).
+  const dims = dataUriDimensions(ctx.business.customTemplateBg);
+  const headerHeight = dims
+    ? Math.max(150, Math.min(430, Math.round((760 * dims.height) / dims.width)))
+    : 300;
+
   return {
     width: 760,
     background: '#FFFFFF',
@@ -1332,33 +1344,41 @@ function buildCustomBgLayout(ctx: RenderContext): { vnode: VNode; width: number;
         display: 'flex',
         flexDirection: 'column',
         width: '760px',
-        position: 'relative',
-        padding: '38px 36px',
         backgroundColor: '#FFFFFF',
         fontFamily: 'Inter, CurrencySans, CurrencyFallback',
         overflow: 'hidden',
       },
       [
-        // Full-bleed custom uploaded letterhead background
-        img(ctx.business.customTemplateBg, 760, 1080, {
-          position: 'absolute',
-          top: '0px',
-          left: '0px',
-          width: '100%',
-          height: '100%',
-          objectFit: 'cover',
-        }),
-        // Semi-translucent frosted content overlay for guaranteed readability
+        // Client template artwork — fully visible, contained, centered.
+        el(
+          'div',
+          {
+            width: '760px',
+            height: `${headerHeight}px`,
+            backgroundColor: '#F8FAFC',
+            borderBottom: '1px solid #E2E8F0',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            overflow: 'hidden',
+          },
+          [
+            img(ctx.business.customTemplateBg, 760, headerHeight, {
+              width: '760px',
+              height: `${headerHeight}px`,
+              objectFit: 'contain',
+            }),
+          ]
+        ),
+        // Live receipt content on a clean white sheet (no overlap with artwork).
         el(
           'div',
           {
             display: 'flex',
             flexDirection: 'column',
             position: 'relative',
-            backgroundColor: 'rgba(255, 255, 255, 0.88)',
-            borderRadius: '20px',
-            border: '1px solid rgba(203, 213, 225, 0.85)',
-            padding: '28px 30px 24px 30px',
+            padding: '30px 36px 34px 36px',
+            backgroundColor: '#FFFFFF',
           },
           [
             el(

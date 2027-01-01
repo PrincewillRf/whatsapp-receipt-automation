@@ -94,6 +94,12 @@ export interface CreateReceiptInput {
   deliveryMode: 'mode_a' | 'mode_b';
   showWatermark: boolean;
   imagePath?: string | null;
+  /**
+   * Numbering series: direct sales use the receipt sequence (`RCP-####`),
+   * while INVOICE documents use the separate invoice sequence (`INV-####`).
+   * Defaults to `RCP`.
+   */
+  numberSeries?: 'RCP' | 'INV';
 }
 
 export interface UpdateReceiptPaymentInput {
