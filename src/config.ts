@@ -74,7 +74,7 @@ export const config = {
   // reuses OPENAI_API_KEY + OPENAI_MODEL (gpt-4o-mini supports images).
   vision: {
     geminiApiKey: (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim(),
-    geminiModel: process.env.GEMINI_VISION_MODEL || 'gemini-2.0-flash',
+    geminiModel: process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash',
   },
 
   // Paystack billing
