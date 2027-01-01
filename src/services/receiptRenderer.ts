@@ -1507,7 +1507,9 @@ export async function renderReceiptPng(
     const chosenTemplate = templateOverride ?? business.templateKey ?? 'modern';
 
     // Coordinate-filled client form (cashier-style) uses its own SVG/resvg path.
-    if (chosenTemplate === 'mapped_form') {
+    // The classic blank form has a fixed 7-row grid; larger orders fall through
+    // to the flowing standard layouts so no line items are silently dropped.
+    if (chosenTemplate === 'mapped_form' && receipt.items.length <= 7) {
       return renderMappedTemplatePng(receipt, business);
     }
 
