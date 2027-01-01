@@ -4,7 +4,7 @@
 >
 > - **Last updated:** 2027-01-01
 > - **Repository:** [PrincewillRf/whatsapp-receipt-automation](https://github.com/PrincewillRf/whatsapp-receipt-automation)
-> - **Current pushed HEAD:** `f51a4d7` on `main`
+> - **Current pushed HEAD:** `8a547d6` on `main`
 > - **Product:** SlipBot — multi-tenant, WhatsApp-first branded PNG receipt / invoice bot (Node 22 + TypeScript + Express + Satori/Resvg + Postgres/SQLite)
 
 ---
@@ -20,6 +20,18 @@
 | Phase-1 security / billing / trust lockdown | ✅ Code complete & pushed | Commits `89a588c`, `d84ecf3`, `9a5471c` |
 | Production deployment (Render + Neon) | ⚠️ **Not verified by the build** | Code is pushed; required env vars must be set **before** the next deploy or the app now refuses to boot |
 | SlipBot **v2** credit/debt/reminders spec | 🟡 **~40% already exists** | Partial payments, invoices, bank details, status badges, balances already shipped; **OWING / partial SETTLE / due dates / reminder worker still missing** (see §6) |
+| Client designed-form auto-fill ("cashier mode") | ✅ **Shipped & pushed** (`8a547d6`) | Upload of the classic blank Receipt form is auto-recognized (dHash) and every sale/invoice is filled into its calibrated fields (`mapped_form`); persists until template change/clear |
+| Parser accuracy + INV numbering | ✅ **Shipped & pushed** (`ee5afc5`) | Comma-less multi-item orders, trailing channel words, inline/trailing customer names fixed; invoices now use a separate `INV-####` sequence |
+
+---
+
+## 🆕 Latest changes (2027-01-01, commits `ee5afc5` → `8a547d6`)
+
+- **Cashier-fill templates (`mapped_form`):** new `src/services/mappedTemplateRenderer.ts` composites live values onto an uploaded blank form at normalized field coordinates (header/customer fields, 7-row item grid, totals, notes). The classic Receipt sheet ships as a built-in profile (`assets/templates/classic-receipt-form.jpg` + field map). Uploads are fingerprinted with a 64-bit dHash (`imageDHash`/`hexHashDistance` in `templateImage.ts`); a match auto-activates the mode and stores `template_profile` (new additive DB column). Otherwise uploads use the clean letterhead layout. Mode persists until `UPDATE TEMPLATE` / `CLEAR TEMPLATE`. Verified end-to-end with a real order (RCP-0010) and a regression test.
+- **Parser fixes:** split comma-less merged items on embedded quantity markers; strip leftover payment-channel filler (`…78k Transfer` after OPay extraction); recognize `name -Emeka` and trailing `,Emeka`; a follow-up `Customer:/Name:/Phone:` message now amends the pending confirmation draft.
+- **Invoice numbering:** separate per-business `INV-####` sequence (`invoice_prefix`, `last_invoice_seq`) vs `RCP-####`; both Postgres and SQLite migrated additively; `PAID`/`WAYBILL` accept `INV-` codes.
+- **Custom-template noise fix:** uploaded artwork now renders as a contained header band with live data on a clean white sheet (no more full-bleed + translucent double overlay).
+- **Observability:** HTTP access/audit log middleware (4xx warn / 5xx error); CI workflow live and green.
 | CI workflow | ✅ **Live & passing** | `.github/workflows/ci.yml` pushed (`f51a4d7`); first GitHub Actions run on `main` **succeeded** (build + full test suite, ~41s) |
 
 **Bottom line:** the v1 product and the P0/P1 lockdown are finished, tested, and on `main`. The next engineering phase is the v2 informal-credit loop (debtor ledger + partial settlement + automated reminders).
