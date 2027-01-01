@@ -70,38 +70,44 @@ export interface MappedTemplateProfile {
   map: TemplateFieldMap;
 }
 
-// Coordinates calibrated against assets/templates/classic-receipt-form.jpg.
+// Coordinates measured from the form's actual rule lines (pixel scan of
+// assets/templates/classic-receipt-form.jpg, 489×693). Baselines sit ~3-4px
+// above each underline so typed values rest naturally on the line.
 const CLASSIC_FORM_MAP: TemplateFieldMap = {
   referenceWidth: 489,
   referenceHeight: 693,
-  receiptNo: { x: 0.2, y: 0.139, size: 12.5, weight: 700 },
-  receiptDate: { x: 0.2, y: 0.189, size: 12 },
-  fromName: { x: 0.644, y: 0.125, size: 12.5, weight: 700 },
-  fromAddr1: { x: 0.644, y: 0.157, size: 11.5 },
-  fromAddr2: { x: 0.562, y: 0.198, size: 11.5 },
-  customerName: { x: 0.124, y: 0.353, size: 12.5, weight: 700 },
-  customerPhone: { x: 0.628, y: 0.468, size: 11.5 },
+  receiptNo: { x: 0.2, y: 0.145, size: 12.5, weight: 700 },
+  receiptDate: { x: 0.2, y: 0.191, size: 12 },
+  fromName: { x: 0.636, y: 0.125, size: 12.5, weight: 700 },
+  fromAddr1: { x: 0.648, y: 0.162, size: 11.5 },
+  fromAddr2: { x: 0.558, y: 0.198, size: 11.5 },
+  customerName: { x: 0.119, y: 0.344, size: 12.5 },
+  customerPhone: { x: 0.628, y: 0.462, size: 11.5 },
   table: {
-    descX: 0.058,
+    descX: 0.059,
     qtyX: 0.64,
     priceX: 0.8,
-    totalX: 0.942,
-    firstBaselineY: 0.565,
-    rowStepY: 0.0383,
+    totalX: 0.945,
+    firstBaselineY: 0.557,
+    rowStepY: 0.039,
     maxRows: 7,
     descSize: 11.5,
     numSize: 11,
     descMaxChars: 38,
   },
-  subtotal: { x: 0.942, y: 0.85, size: 12, anchor: 'end' },
-  discount: { x: 0.942, y: 0.925, size: 12, anchor: 'end' },
-  total: { x: 0.942, y: 0.963, size: 13, weight: 700, anchor: 'end' },
+  subtotal: { x: 0.945, y: 0.855, size: 12, anchor: 'end' },
+  discount: { x: 0.945, y: 0.929, size: 12, anchor: 'end' },
+  total: { x: 0.945, y: 0.962, size: 13, weight: 700, anchor: 'end' },
   notesX: 0.055,
-  notesFirstY: 0.872,
+  notesFirstY: 0.884,
   notesStepY: 0.023,
   notesSize: 10.5,
   notesMaxLines: 4,
 };
+
+// Arial-metric face matches the form's bold grotesque labels; DejaVu supplies
+// the ₦ glyph if Liberation lacks it (resvg falls back per character).
+const FILL_FONT = "'Liberation Sans', 'DejaVu Sans', sans-serif";
 
 export const CLASSIC_RECEIPT_FORM_PROFILE: MappedTemplateProfile = {
   id: 'classic-receipt-form-v1',
@@ -208,7 +214,7 @@ export async function renderMappedTemplatePng(
     if (value === '' || value === null || value === undefined) return;
     parts.push(
       `<text x="${(f.x * RW).toFixed(1)}" y="${(f.y * RH).toFixed(1)}" ` +
-        `font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="${f.size}" ` +
+        `font-family="${FILL_FONT}" font-size="${f.size}" ` +
         `font-weight="${f.weight ?? 400}" text-anchor="${f.anchor ?? 'start'}" fill="#111">${escapeXml(value)}</text>`
     );
   };
@@ -234,16 +240,16 @@ export async function renderMappedTemplatePng(
         ? item.name.slice(0, map.table.descMaxChars - 1) + '…'
         : item.name;
     parts.push(
-      `<text x="${(map.table.descX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="${map.table.descSize}" fill="#111">${escapeXml(desc)}</text>`
+      `<text x="${(map.table.descX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="${FILL_FONT}" font-size="${map.table.descSize}" fill="#111">${escapeXml(desc)}</text>`
     );
     parts.push(
-      `<text x="${(map.table.qtyX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="${map.table.numSize}" text-anchor="middle" fill="#111">${escapeXml(item.quantity)}</text>`
+      `<text x="${(map.table.qtyX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="${FILL_FONT}" font-size="${map.table.numSize}" text-anchor="middle" fill="#111">${escapeXml(item.quantity)}</text>`
     );
     parts.push(
-      `<text x="${(map.table.priceX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="${map.table.numSize}" text-anchor="end" fill="#111">${escapeXml(money(item.unitPrice))}</text>`
+      `<text x="${(map.table.priceX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="${FILL_FONT}" font-size="${map.table.numSize}" text-anchor="end" fill="#111">${escapeXml(money(item.unitPrice))}</text>`
     );
     parts.push(
-      `<text x="${(map.table.totalX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="${map.table.numSize}" text-anchor="end" fill="#111">${escapeXml(money(item.lineTotal))}</text>`
+      `<text x="${(map.table.totalX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="${FILL_FONT}" font-size="${map.table.numSize}" text-anchor="end" fill="#111">${escapeXml(money(item.lineTotal))}</text>`
     );
   });
 
@@ -266,7 +272,7 @@ export async function renderMappedTemplatePng(
     .forEach((line, i) => {
       const y = map.notesFirstY + i * map.notesStepY;
       parts.push(
-        `<text x="${(map.notesX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="DejaVu Sans, Liberation Sans, sans-serif" font-size="${map.notesSize}" fill="#111">${escapeXml(line)}</text>`
+        `<text x="${(map.notesX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="${FILL_FONT}" font-size="${map.notesSize}" fill="#111">${escapeXml(line)}</text>`
       );
     });
 
