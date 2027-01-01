@@ -11,7 +11,9 @@
  * rasterized with the same resvg engine used elsewhere (no Chromium).
  */
 import path from 'node:path';
+import QRCode from 'qrcode';
 import { Resvg } from '@resvg/resvg-js';
+import { getPublicVerifyUrl } from '../commerce/index.js';
 import type { Business, Receipt } from '../types.js';
 import { formatMoney } from '../utils/currency.js';
 import { hexHashDistance, imageDHash } from './templateImage.js';
@@ -105,9 +107,9 @@ const CLASSIC_FORM_MAP: TemplateFieldMap = {
   notesMaxLines: 4,
 };
 
-// Arial-metric face matches the form's bold grotesque labels; DejaVu supplies
-// the ₦ glyph if Liberation lacks it (resvg falls back per character).
-const FILL_FONT = "'Liberation Sans', 'DejaVu Sans', sans-serif";
+// Cashier-handwriting face for filled values; Liberation/DejaVu remain as
+// fallbacks (DejaVu supplies the ₦ glyph if the hand face lacks it).
+const FILL_FONT = "'Patrick Hand', 'Liberation Sans', 'DejaVu Sans', sans-serif";
 
 export const CLASSIC_RECEIPT_FORM_PROFILE: MappedTemplateProfile = {
   id: 'classic-receipt-form-v1',
@@ -215,7 +217,7 @@ export async function renderMappedTemplatePng(
     parts.push(
       `<text x="${(f.x * RW).toFixed(1)}" y="${(f.y * RH).toFixed(1)}" ` +
         `font-family="${FILL_FONT}" font-size="${f.size}" ` +
-        `font-weight="${f.weight ?? 400}" text-anchor="${f.anchor ?? 'start'}" fill="#111">${escapeXml(value)}</text>`
+        `font-weight="400" text-anchor="${f.anchor ?? 'start'}" fill="#111">${escapeXml(value)}</text>`
     );
   };
 
@@ -266,7 +268,7 @@ export async function renderMappedTemplatePng(
   } else if (receipt.paymentStatus === 'UNPAID') {
     notes.push(`UNPAID · Balance ${money(receipt.balanceDue)}`);
   }
-  notes.push(`Verify code: ${receipt.receiptNumber}`);
+  notes.push(`Scan QR to verify: ${receipt.receiptNumber}`);
   notes
     .slice(0, map.notesMaxLines)
     .forEach((line, i) => {
@@ -275,6 +277,19 @@ export async function renderMappedTemplatePng(
         `<text x="${(map.notesX * RW).toFixed(1)}" y="${(y * RH).toFixed(1)}" font-family="${FILL_FONT}" font-size="${map.notesSize}" fill="#111">${escapeXml(line)}</text>`
       );
     });
+
+  // Verification QR occupies the empty center gap between the Notes box
+  // (ends x≈198) and the totals labels (start x≈255), above the value box.
+  const verifyUrl = getPublicVerifyUrl(receipt.receiptNumber);
+  const qrDataUri = await QRCode.toDataURL(verifyUrl, {
+    width: 320,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+  });
+  parts.push(
+    `<text x="${(227).toFixed(1)}" y="${(590).toFixed(1)}" font-family="Liberation Sans, sans-serif" font-size="7.5" font-weight="700" text-anchor="middle" fill="#334155">SCAN</text>`
+  );
+  parts.push(`<image href="${qrDataUri}" x="201" y="595" width="52" height="52"/>`);
 
   const svg =
     `<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${RW} ${RH}">` +
@@ -286,6 +301,7 @@ export async function renderMappedTemplatePng(
   const resvg = new Resvg(svg, {
     font: {
       fontFiles: [
+        path.join(fontsDir, 'PatrickHand-Regular.ttf'),
         path.join(fontsDir, 'DejaVuSans.ttf'),
         path.join(fontsDir, 'DejaVuSans-Bold.ttf'),
         path.join(fontsDir, 'LiberationSans-Regular.ttf'),
