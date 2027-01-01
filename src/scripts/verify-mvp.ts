@@ -28,6 +28,7 @@ import {
 } from '../services/billing.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
 import { Resvg } from '@resvg/resvg-js';
+import { matchTemplateProfile } from '../services/mappedTemplateRenderer.js';
 import { getRenderConcurrencyStats, renderReceiptPng } from '../services/receiptRenderer.js';
 import { MAX_SIGNATURE_BYTES, MAX_SIGNATURE_WIDTH, processSignatureImage } from '../services/templateImage.js';
 import { verifyWhatsAppSignature } from '../services/whatsapp.js';
@@ -1087,6 +1088,24 @@ async function run() {
     assert.ok(withImgPng.length > 10000, `Expected valid PNG for ${tpl} with signatureImage`);
   }
   console.log('✓ All 5 templates rendered cleanly with both script text & transparent photo signatures');
+
+  // 6f. Cashier-fill mapped form: recognize the classic blank form by image
+  // fingerprint and render a coordinate-filled PNG over its artwork.
+  const classicJpg = fs.readFileSync(path.resolve('assets/templates/classic-receipt-form.jpg'));
+  const classicUri = 'data:image/jpeg;base64,' + classicJpg.toString('base64');
+  const classicProfile = matchTemplateProfile(classicUri, { width: 489, height: 693 });
+  assert.equal(classicProfile?.id, 'classic-receipt-form-v1');
+  const mappedBiz = {
+    ...proAfter,
+    templateKey: 'mapped_form' as const,
+    templateProfile: classicProfile!.id,
+  };
+  const mappedPng = await renderReceiptPng(bizAReceipt, mappedBiz);
+  assert.ok(mappedPng.length > 10000);
+  assert.equal(mappedPng[0], 0x89);
+  assert.equal(mappedPng[1], 0x50);
+  fs.writeFileSync(path.join(tmpDir, 'sample-mapped-form.png'), mappedPng);
+  console.log(`✓ Classic form auto-recognized; cashier-filled PNG rendered (${Math.round(mappedPng.length / 1024)} KB)`);
 
   r = await send(migratedOwner, 'CLEAR SIGNATURE');
   assert.match(r[0].text || '', /cleared/i);

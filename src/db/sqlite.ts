@@ -101,6 +101,7 @@ export class SqliteRepository implements DatabaseRepository {
         accent_color TEXT NOT NULL DEFAULT '#0F766E',
         template_key TEXT NOT NULL DEFAULT 'modern',
         custom_template_bg TEXT,
+        template_profile TEXT,
         signature_image TEXT,
         signature_text TEXT,
         bank_name TEXT NOT NULL DEFAULT '',
@@ -226,6 +227,7 @@ export class SqliteRepository implements DatabaseRepository {
     );
     this.ensureColumn('businesses', 'template_key', "TEXT NOT NULL DEFAULT 'modern'");
     this.ensureColumn('businesses', 'custom_template_bg', 'TEXT');
+    this.ensureColumn('businesses', 'template_profile', 'TEXT');
     this.ensureColumn('businesses', 'signature_image', 'TEXT');
     this.ensureColumn('businesses', 'signature_text', 'TEXT');
     this.ensureColumn('businesses', 'receipt_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
@@ -284,6 +286,7 @@ export class SqliteRepository implements DatabaseRepository {
       accentColor: String(row.accent_color),
       templateKey: String(row.template_key || 'modern') as TemplateKey,
       customTemplateBg: row.custom_template_bg ? String(row.custom_template_bg) : null,
+      templateProfile: row.template_profile ? String(row.template_profile) : null,
       signatureImage: row.signature_image ? String(row.signature_image) : null,
       signatureText: row.signature_text ? String(row.signature_text) : null,
       bankName: String(row.bank_name ?? ''),
@@ -550,6 +553,10 @@ export class SqliteRepository implements DatabaseRepository {
     if (patch.customTemplateBg !== undefined) {
       sets.push('custom_template_bg = ?');
       values.push(patch.customTemplateBg);
+    }
+    if (patch.templateProfile !== undefined) {
+      sets.push('template_profile = ?');
+      values.push(patch.templateProfile);
     }
     if (patch.signatureImage !== undefined) {
       sets.push('signature_image = ?');

@@ -105,6 +105,7 @@ export class PostgresRepository implements DatabaseRepository {
       accentColor: String(row.accent_color),
       templateKey: (String(row.template_key || 'modern') as TemplateKey),
       customTemplateBg: row.custom_template_bg ? String(row.custom_template_bg) : null,
+      templateProfile: row.template_profile ? String(row.template_profile) : null,
       signatureImage: row.signature_image ? String(row.signature_image) : null,
       signatureText: row.signature_text ? String(row.signature_text) : null,
       bankName: String(row.bank_name ?? ''),
@@ -333,6 +334,7 @@ export class PostgresRepository implements DatabaseRepository {
     if (patch.accentColor !== undefined) push('accent_color', patch.accentColor);
     if (patch.templateKey !== undefined) push('template_key', patch.templateKey);
     if (patch.customTemplateBg !== undefined) push('custom_template_bg', patch.customTemplateBg);
+    if (patch.templateProfile !== undefined) push('template_profile', patch.templateProfile);
     if (patch.signatureImage !== undefined) push('signature_image', patch.signatureImage);
     if (patch.signatureText !== undefined) push('signature_text', patch.signatureText);
     if (patch.bankName !== undefined) push('bank_name', patch.bankName);

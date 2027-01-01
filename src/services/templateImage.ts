@@ -71,6 +71,48 @@ export function dataUriDimensions(dataUri: string): { width: number; height: num
   }
 }
 
+/**
+ * Computes a 64-bit difference hash (dHash) as 16 hex chars.
+ * The image is rasterized to a (size+1)×size grayscale grid and adjacent
+ * horizontal pixels are compared. Robust to resize/recompress/format changes,
+ * which lets us recognize the same blank form template across uploads.
+ */
+export function imageDHash(dataUri: string, size = 8): string | null {
+  try {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size + 1}" height="${size}" viewBox="0 0 ${size + 1} ${size}"><image href="${dataUri}" x="0" y="0" width="${size + 1}" height="${size}" preserveAspectRatio="none"/></svg>`;
+    const rendered = new Resvg(svg).render();
+    const px = rendered.pixels;
+    const w = rendered.width;
+    const gray = (x: number, y: number): number => {
+      const i = (y * w + x) * 4;
+      return 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    };
+    let bits = '';
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        bits += gray(x, y) > gray(x + 1, y) ? '1' : '0';
+      }
+    }
+    let hex = '';
+    for (let i = 0; i < 64; i += 4) {
+      hex += parseInt(bits.slice(i, i + 4), 2).toString(16);
+    }
+    return hex.padStart(16, '0');
+  } catch {
+    return null;
+  }
+}
+
+/** Hamming distance between two equal-length hex hashes (0 = identical). */
+export function hexHashDistance(a: string, b: string): number {
+  if (!a || !b || a.length !== b.length) return 64;
+  let distance = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    distance += (parseInt(a[i], 16) ^ parseInt(b[i], 16)).toString(2).replace(/0/g, '').length;
+  }
+  return distance;
+}
+
 function detectMimeFromBuffer(buf: Buffer, fallbackMime: string): string {
   if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
     return 'image/png';

@@ -121,8 +121,9 @@ const patchBusinessSchema = z.object({
     .trim()
     .regex(/^#[0-9a-fA-F]{6}$/)
     .optional(),
-  templateKey: z.enum(['modern', 'banner', 'booklet', 'thermal', 'custom_bg']).optional(),
+  templateKey: z.enum(['modern', 'banner', 'booklet', 'thermal', 'custom_bg', 'mapped_form']).optional(),
   customTemplateBg: z.string().nullable().optional(),
+  templateProfile: z.string().trim().max(64).nullable().optional(),
   signatureImage: z.string().nullable().optional(),
   signatureText: z.string().trim().max(32).nullable().optional(),
   bankName: z.string().trim().max(80).optional(),

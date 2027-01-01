@@ -7,6 +7,7 @@ import { getPublicVerifyTokenUrl, hasBankAccount } from '../commerce/index.js';
 import { config } from '../config.js';
 import type { Business, Receipt, TemplateKey } from '../types.js';
 import { formatMoney } from '../utils/currency.js';
+import { renderMappedTemplatePng } from './mappedTemplateRenderer.js';
 import { storage } from './storage.js';
 import { dataUriDimensions } from './templateImage.js';
 
@@ -1504,6 +1505,12 @@ export async function renderReceiptPng(
     };
 
     const chosenTemplate = templateOverride ?? business.templateKey ?? 'modern';
+
+    // Coordinate-filled client form (cashier-style) uses its own SVG/resvg path.
+    if (chosenTemplate === 'mapped_form') {
+      return renderMappedTemplatePng(receipt, business);
+    }
+
     const { vnode, width, background } = selectTemplateLayout(chosenTemplate, ctx);
 
     const svg = await satori(vnode as unknown as Parameters<typeof satori>[0], {

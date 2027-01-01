@@ -39,6 +39,7 @@ export interface UpdateBusinessInput {
   accentColor?: string;
   templateKey?: TemplateKey;
   customTemplateBg?: string | null;
+  templateProfile?: string | null;
   signatureImage?: string | null;
   signatureText?: string | null;
   bankName?: string;

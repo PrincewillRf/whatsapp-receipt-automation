@@ -16,7 +16,13 @@ export type OnboardingStep =
   | 'signature'
   | 'completed';
 
-export type TemplateKey = 'modern' | 'banner' | 'booklet' | 'thermal' | 'custom_bg';
+export type TemplateKey =
+  | 'modern'
+  | 'banner'
+  | 'booklet'
+  | 'thermal'
+  | 'custom_bg'
+  | 'mapped_form';
 
 export type PendingAction =
   | { type: 'none' }
@@ -49,6 +55,8 @@ export interface Business {
   accentColor: string;
   templateKey: TemplateKey;
   customTemplateBg: string | null;
+  /** Built-in coordinate-map profile id when templateKey === 'mapped_form'. */
+  templateProfile: string | null;
   signatureImage: string | null;
   signatureText: string | null;
   bankName: string;

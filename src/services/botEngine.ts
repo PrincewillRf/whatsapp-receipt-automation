@@ -40,6 +40,7 @@ import {
   startOfWeekLagosIso,
 } from '../utils/time.js';
 import { createBillingCheckout } from './billing.js';
+import { matchTemplateProfile } from './mappedTemplateRenderer.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
 import { compressTemplateBackground, processSignatureImage } from './templateImage.js';
@@ -113,6 +114,7 @@ const TEMPLATE_LABELS: Record<TemplateKey, string> = {
   booklet: 'Classic Shop Booklet',
   thermal: 'Thermal POS Slip',
   custom_bg: 'Custom Uploaded Background',
+  mapped_form: 'Auto-Filled Client Form',
 };
 
 const UPLOAD_TEMPLATE_REMINDER =
@@ -143,6 +145,7 @@ function resolveTemplateChoice(input: string): TemplateKey | null {
   if (norm === '3' || norm === 'booklet' || norm === 'classic' || norm === 'shop booklet' || norm === 'classic shop booklet') return 'booklet';
   if (norm === '4' || norm === 'thermal' || norm === 'pos' || norm === 'slip' || norm === 'thermal pos slip') return 'thermal';
   if (norm === '5' || norm === 'custom' || norm === 'custom bg' || norm === 'custom background' || norm === 'letterhead' || norm === 'custom uploaded background') return 'custom_bg';
+  if (norm === 'form' || norm === 'mapped' || norm === 'mapped form' || norm === 'auto form' || norm === 'classic form' || norm === 'receipt form') return 'mapped_form';
   return null;
 }
 
@@ -215,9 +218,19 @@ async function processCustomTemplateUpload(
   }
 
   const nextCredits = isPro ? business.receiptCreditsBalance : Math.max(0, business.receiptCreditsBalance - cost);
+
+  // Recognize a known blank form (e.g. the classic Receipt sheet) so its fields
+  // are auto-filled by the calibrated coordinate map — no manual setup.
+  const matchedProfile = matchTemplateProfile(compressed.dataUri, {
+    width: compressed.width,
+    height: compressed.height,
+  });
+  const autoTemplateKey: TemplateKey = matchedProfile ? 'mapped_form' : 'custom_bg';
+
   await db.updateBusiness(business.id, {
     customTemplateBg: compressed.dataUri,
-    templateKey: 'custom_bg',
+    templateKey: autoTemplateKey,
+    templateProfile: matchedProfile?.id ?? null,
     receiptCreditsBalance: nextCredits,
     pendingAction: { type: 'none' },
   });
@@ -227,15 +240,22 @@ async function processCustomTemplateUpload(
     ? `Billing: *Included with Pro (0 credits deducted)*`
     : `Billing: *-${cost} receipt credits* (${nextCredits} credit${nextCredits === 1 ? '' : 's'} remaining)`;
 
+  const activationLine = matchedProfile
+    ? `✅ *${matchedProfile.label}* detected and activated for *${business.name}*!`
+    : `✅ Custom receipt background saved & activated for *${business.name}*!`;
+  const usageLine = matchedProfile
+    ? `Every receipt is now auto-filled into this form like a cashier. It stays active until you *UPDATE TEMPLATE* or *CLEAR TEMPLATE*.`
+    : `Send a sale message to preview your new letterhead, or reply *CLEAR TEMPLATE* to revert anytime.`;
+
   return [
     textReply(
       sender,
       [
-        `✅ Custom receipt background saved & activated for *${business.name}*!`,
+        activationLine,
         `Optimized size: *${kb} KB* (${compressed.width}×${compressed.height}px)`,
         billingLine,
         ``,
-        `Send a sale message to preview your new letterhead, or reply *CLEAR TEMPLATE* to revert anytime.`,
+        usageLine,
       ].join('\n')
     ),
   ];
