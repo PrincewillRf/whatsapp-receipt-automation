@@ -4,6 +4,16 @@ A single centralized backend that lets **WhatsApp-first businesses** generate cr
 
 > 📊 **[`STATUS.md`](./STATUS.md) — current build/test/deploy status, Phase-1 security fixes, and the item-by-item SlipBot v2 progress matrix.**
 
+## ✨ What it does today (2027-01)
+
+- **WhatsApp-first receipts & invoices** from natural Nigerian-style messages (`2x Sneakers @ 25k each`, `…78k Transfer`, deposits/part-payments, delivery fees, fintech channels).
+- **Five PNG layouts** rendered server-side at 1080 px (no Chromium): Modern, Banner, Booklet, Thermal POS, plus an **Auto-Filled Client Form** (`mapped_form`) that writes live values onto a client's designed blank form at calibrated coordinates in a cashier-handwriting font, with a verification QR.
+- **Automatic template recognition:** uploading the classic blank Receipt sheet is fingerprinted (dHash) and switches the business to cashier-fill mode — no manual mapping. Other uploads use a clean letterhead layout. The choice persists until the owner runs `UPDATE TEMPLATE` or `CLEAR TEMPLATE`.
+- **Separate numbering:** sales/receipts use `RCP-####`; invoices use `INV-####` (independent per-business sequences). An invoice settled with `PAID <CODE>` keeps its number and re-renders as PAID.
+- **Trust:** unique token verification pages (`/verify/<token>`), legacy `/v/<code>` kept working, QR codes, business branding/logo/signature, masked customer names.
+- **Billing:** Free 15/mo (watermarked) + Pro (₦3,500/mo, 50 Mode-B sends, staff, reports) + PAYG receipt/Mode-B credit packs via Paystack or zero-config sandbox.
+- **Multi-tenant + multi-number WhatsApp routing**, owner/staff roles, admin web console at `/admin-console` (production `/` is a lightweight receipt-lookup landing page; in local dev `/` is the Simulator + Admin SPA).
+
 ## ⚠️ Production Data Safety & Schema Migration Rules (Read Before Editing)
 
 Future developers and AI coding assistants **MUST NOT** violate the following rules in production:
@@ -40,6 +50,7 @@ SlipBot keeps business rules inside small, single-responsibility modules with fu
 | **WhatsApp commands & onboarding** | `src/services/botEngine.ts` | Onboarding flow, command routing (`HELP`, `PLAN`, `UPGRADE`, `BUY *`, `TODAY`, `FIND`, `STAFF`, `UPDATE *`), and sale parsing |
 | **Natural-language sale parser** | `src/services/parser.ts` | Deterministic Nigerian WhatsApp text parser + optional OpenAI fallback |
 | **PNG receipt renderer & templates** | `src/services/receiptRenderer.ts` | Satori JSX-like layout tree converted to 1080px PNG via `@resvg/resvg-js` |
+| **Cashier-fill client forms** | `src/services/mappedTemplateRenderer.ts` | Coordinate field map + dHash profile matching; composites values/QR onto uploaded blank forms (e.g. `assets/templates/classic-receipt-form.jpg`) |
 | **Database repositories** | `src/db/sqlite.ts` & `src/db/postgres.ts` | Dual storage layer implementing `DatabaseRepository` (`src/db/repository.ts`) |
 | **Postgres schema** | `db/schema.postgres.sql` | Canonical PostgreSQL schema with idempotent `ALTER TABLE` upgrades and seeded `app_settings` |
 | **Owner Admin UI** | `public/index.html`, `public/app.js` | WhatsApp Numbers Manager, Pricing & Credit Packs editor, Business overrides, and Owner Number Migration |
@@ -59,6 +70,8 @@ SlipBot keeps business rules inside small, single-responsibility modules with fu
 3. To support multiple templates, add a template key (e.g. `templateKey` on `businesses`), write a builder function returning a Satori node tree using `receipt`, `business`, and `formatMoney()`, and select it inside `renderReceiptPng()`.
 4. Keep embedded fonts from `assets/fonts/` so `₦`, `GH₵`, `£`, `$`, and `€` render cleanly on Linux containers.
 5. Verify rendering by running `npm test` and inspecting the generated PNGs under `data/verify/`.
+
+**Auto-filled client forms (`mapped_form`):** for a designed blank form with labeled blanks and a grid, add a normalized coordinate profile (fields as fractions of the reference image) in `src/services/mappedTemplateRenderer.ts` and a reference image under `assets/templates/`. Uploads are auto-matched by the 64-bit dHash in `src/services/templateImage.ts` (`imageDHash`/`hexHashDistance`); a match activates the profile without manual setup. The classic 7-row Receipt sheet is the built-in `classic-receipt-form-v1` profile. Orders with more than 7 item rows automatically fall back to a flowing layout so no lines are dropped. Filled values use the bundled OFL **Patrick Hand** handwriting face (with Liberation/DejaVu fallbacks for the ₦ glyph).
 
 ## Quick Start (Zero API Keys Needed)
 
@@ -99,3 +112,8 @@ npm test
 - `PLAN` — Shows monthly usage, PAYG receipt credits, Mode B cap/credits, currency & watermark status
 - `UPGRADE` — Generates Paystack checkout link for Pro Monthly (default `₦3,500/mo`)
 - `BUY CREDITS` / `BUY STARTER` / `BUY GROWTH` / `BUY MODEB` — Purchase Pay-As-You-Go receipt or Mode B direct-send credits
+- `INVOICE <sale>` — Create an **unpaid** invoice with bank details (`INV-####` numbering)
+- `PAID <CODE> [Channel]` — Settle an invoice/receipt and re-send the PAID PNG + waybill
+- `WAYBILL <CODE>` — Copy-paste dispatch-rider summary (customer, items, balance)
+- `SET BANK <Bank> | <10-digit acct> | <Account Name>` — Save merchant bank details for invoices/reminders
+- `UPDATE TEMPLATE <MODERN|BANNER|BOOKLET|THERMAL|FORM>` / `UPLOAD TEMPLATE` / `CLEAR TEMPLATE` — Switch layout or upload a letterhead/blank form; a recognized blank form auto-activates `FORM` (cashier-fill) mode

@@ -4,7 +4,7 @@
 >
 > - **Last updated:** 2027-01-01
 > - **Repository:** [PrincewillRf/whatsapp-receipt-automation](https://github.com/PrincewillRf/whatsapp-receipt-automation)
-> - **Current pushed HEAD:** `8a547d6` on `main`
+> - **Current pushed HEAD:** `0e499fc` on `main`
 > - **Product:** SlipBot — multi-tenant, WhatsApp-first branded PNG receipt / invoice bot (Node 22 + TypeScript + Express + Satori/Resvg + Postgres/SQLite)
 
 ---
@@ -13,26 +13,29 @@
 
 | Area | Status | Notes |
 | --- | --- | --- |
-| Core v1 product (receipts, templates, parser, billing, admin) | ✅ Built | ~12k LOC, 4 receipt templates, dual DB adapters, admin SPA |
-| TypeScript build (`npm run build`) | ✅ Passing | Strict `tsc`, 0 errors at `f51a4d7` |
+| Core v1 product (receipts, templates, parser, billing, admin) | ✅ Built | ~13k LOC, 5 receipt layouts plus auto-filled client forms, dual DB adapters, admin SPA |
+| TypeScript build (`npm run build`) | ✅ Passing | Strict `tsc`, 0 errors at `0e499fc` |
 | Verification suite (`npm test`) | ✅ Passing | Full `verify-mvp.ts` suite green, incl. new security/billing tests |
 | Dependency audit (`npm audit`) | ✅ 0 vulnerabilities | zod 4.6.7, satori 0.67.2, express 4.21 |
 | Phase-1 security / billing / trust lockdown | ✅ Code complete & pushed | Commits `89a588c`, `d84ecf3`, `9a5471c` |
 | Production deployment (Render + Neon) | ⚠️ **Not verified by the build** | Code is pushed; required env vars must be set **before** the next deploy or the app now refuses to boot |
 | SlipBot **v2** credit/debt/reminders spec | 🟡 **~40% already exists** | Partial payments, invoices, bank details, status badges, balances already shipped; **OWING / partial SETTLE / due dates / reminder worker still missing** (see §6) |
-| Client designed-form auto-fill ("cashier mode") | ✅ **Shipped & pushed** (`8a547d6`) | Upload of the classic blank Receipt form is auto-recognized (dHash) and every sale/invoice is filled into its calibrated fields (`mapped_form`); persists until template change/clear |
+| Client designed-form auto-fill ("cashier mode") | ✅ **Shipped & pushed** (`0e499fc`) | Classic blank Receipt form auto-recognized (dHash) and filled at calibrated coordinates (`mapped_form`) in cashier handwriting with a verify QR; persists until template change/clear |
 | Parser accuracy + INV numbering | ✅ **Shipped & pushed** (`ee5afc5`) | Comma-less multi-item orders, trailing channel words, inline/trailing customer names fixed; invoices now use a separate `INV-####` sequence |
+| CI workflow | ✅ **Live & passing** | `.github/workflows/ci.yml` on every push/PR; first `main` run **succeeded** (build + full suite, ~41s) |
 
 ---
 
-## 🆕 Latest changes (2027-01-01, commits `ee5afc5` → `8a547d6`)
+## 🆕 Latest changes (2027-01-01, commits `ee5afc5` → `0e499fc`)
 
 - **Cashier-fill templates (`mapped_form`):** new `src/services/mappedTemplateRenderer.ts` composites live values onto an uploaded blank form at normalized field coordinates (header/customer fields, 7-row item grid, totals, notes). The classic Receipt sheet ships as a built-in profile (`assets/templates/classic-receipt-form.jpg` + field map). Uploads are fingerprinted with a 64-bit dHash (`imageDHash`/`hexHashDistance` in `templateImage.ts`); a match auto-activates the mode and stores `template_profile` (new additive DB column). Otherwise uploads use the clean letterhead layout. Mode persists until `UPDATE TEMPLATE` / `CLEAR TEMPLATE`. Verified end-to-end with a real order (RCP-0010) and a regression test.
 - **Parser fixes:** split comma-less merged items on embedded quantity markers; strip leftover payment-channel filler (`…78k Transfer` after OPay extraction); recognize `name -Emeka` and trailing `,Emeka`; a follow-up `Customer:/Name:/Phone:` message now amends the pending confirmation draft.
 - **Invoice numbering:** separate per-business `INV-####` sequence (`invoice_prefix`, `last_invoice_seq`) vs `RCP-####`; both Postgres and SQLite migrated additively; `PAID`/`WAYBILL` accept `INV-` codes.
 - **Custom-template noise fix:** uploaded artwork now renders as a contained header band with live data on a clean white sheet (no more full-bleed + translucent double overlay).
 - **Observability:** HTTP access/audit log middleware (4xx warn / 5xx error); CI workflow live and green.
-| CI workflow | ✅ **Live & passing** | `.github/workflows/ci.yml` pushed (`f51a4d7`); first GitHub Actions run on `main` **succeeded** (build + full test suite, ~41s) |
+- **Form calibration (`08f4327`):** field coordinates re-measured from the form's actual pixel rule lines (Name/Phone/Notes/table baselines and right-aligned totals); fill typeface switched from DejaVu to **Liberation Sans** (Arial-metric, matching the form's bold labels) with DejaVu retained only for the ₦ glyph.
+- **Cashier handwriting + QR (`0e499fc`):** filled values now use the bundled OFL **Patrick Hand** handwriting font for a human-cashier look; a scannable verification QR (short `/v/<code>` URL, generated with the existing `qrcode` dependency) plus a **SCAN** label is composited into the empty gap between the Notes box and totals.
+- **Overflow safety (`87652ff`):** the classic form has a fixed 7-row grid; orders with more items automatically fall back to the flowing standard layout so no line is silently dropped.
 
 **Bottom line:** the v1 product and the P0/P1 lockdown are finished, tested, and on `main`. The next engineering phase is the v2 informal-credit loop (debtor ledger + partial settlement + automated reminders).
 
@@ -41,7 +44,7 @@
 ## 2. What the program does today (shipped v1 surface)
 
 - WhatsApp-style natural-language sale parser tuned for Nigerian MSMEs: `2x Sneakers at 25k each`, `1.2m`, commas, ₦/N symbols, OPay/PalmPay/Moniepoint/Kuda/USDT/POS/Cash channels, logistics auto-items (delivery/waybill/rider/park), deposits/part-payments/balances, multi-line pasted orders with `Name:` / `Phone:` labels.
-- **PNG receipts rendered server-side** (no Chromium): 1080px output via Satori + `@resvg/resvg-js`, 4 templates — Modern, Banner, Booklet, Thermal POS — plus custom uploaded letterhead, logo, and photo/typed signatures with white-background removal.
+- **PNG receipts rendered server-side** (no Chromium): 1080px output via Satori + `@resvg/resvg-js`, five layouts — Modern, Banner, Booklet, Thermal POS, and an **Auto-Filled Client Form** (`mapped_form`, cashier-style coordinate fill with handwriting font + verify QR) — plus custom uploaded letterhead, logo, and photo/typed signatures with white-background removal.
 - **Invoices & credit states:** `INVOICE <sale>` creates an `UNPAID` document with bank details; `PAID <CODE> [channel]` settles it and re-renders; `PART_PAID` is supported at creation time from deposit/balance text.
 - **Commerce helpers:** `WAYBILL <CODE>` dispatch-rider summary, `SET BANK Bank | 0123456789 | Name`, QR verification pages.
 - **Multi-tenant:** phone-number identity (owner + staff), per-business prefix/currency/branding/plan/credits, owner-number migration, multiple Meta WhatsApp channels with per-number tokens.
@@ -207,13 +210,14 @@ Compared against [`SLIPBOT_V2_SPEC.md`](./SLIPBOT_V2_SPEC.md). Note the codebase
 **Product gaps**
 - No inventory/stock deduction, no customer ledger/statements, no CSV/accounting export, no proactive daily sales digest, no `wa.me` deep links on verification pages.
 - Pro subscription is a 30-day entitlement granted by one-time Paystack charge — **recurring Paystack Subscriptions are not wired** (renewal is manual today).
+- **Mapped client forms:** one calibrated profile ships today (the classic 489×693, 7-row Receipt sheet). A distinctly different form geometry needs a one-time coordinate profile (or the planned drag-and-drop Admin mapper). Orders with **>7 item rows** automatically fall back to the flowing standard layout. The classic form has no native Paid/Balance/Bank/QR slots, so payment status/balance/verify-code are written into **Notes** and the verify QR is composited into the empty center gap.
 
 ---
 
 ## 8. Recommended next steps (priority order)
 
 1. **Deploy readiness (ops):** set the five env vars in Render, deploy `main`, run one real WhatsApp sale + one Paystack sandbox/live check, confirm the Neon columns migrated.
-2. **Push CI:** refresh `gh` scope and push `.github/workflows/ci.yml` (§9).
+2. ~~**Push CI:** refresh `gh` scope and push `.github/workflows/ci.yml` (§9).~~ ✅ **Done** — workflow pushed (`f51a4d7`), `workflow` scope granted, first runs green.
 3. **v2 debt loop (revenue feature):**
    - Add `due_date` (+ optional `doc_type`) via additive migration in both adapters.
    - Add due-date parser phrases to `src/parser/`.
@@ -233,6 +237,13 @@ Pushed commits on `main` (newest first):
 
 | Commit | Description |
 | --- | --- |
+| `0e499fc` | Cashier handwriting font (Patrick Hand) + verification QR on mapped forms |
+| `08f4327` | Pixel-calibrated form coordinates; Liberation Sans fill typeface |
+| `87652ff` | Mapped forms with >7 items fall back to flowing layout |
+| `8a547d6` | **Cashier-fill `mapped_form` renderer** + dHash auto-recognition + `template_profile` |
+| `81787d2` | STATUS.md refresh for the template/parser/INV releases |
+| `9a2152c` | HTTP access/audit log middleware |
+| `ee5afc5` | Parser accuracy fixes + separate `INV-####` invoice sequence + custom-template noise fix |
 | `f51a4d7` | Add GitHub Actions CI workflow (build + `verify-mvp` suite) — first run **passed** |
 | `056dcad` | Add `STATUS.md` + README/spec links |
 | `9a5471c` | Production landing/lookup, fatal config guards, `completeCheckoutPayment`, self-hosted Inter, new tests |
