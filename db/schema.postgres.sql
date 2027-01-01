@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS businesses (
   template_key TEXT NOT NULL DEFAULT 'modern',
   custom_template_bg TEXT,
   template_profile TEXT,
+  template_field_map TEXT,
   signature_image TEXT,
   signature_text TEXT,
   bank_name TEXT NOT NULL DEFAULT '',
@@ -67,6 +68,7 @@ ALTER TABLE businesses ADD COLUMN IF NOT EXISTS last_invoice_seq INTEGER NOT NUL
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS template_key TEXT NOT NULL DEFAULT 'modern';
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS custom_template_bg TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS template_profile TEXT;
+ALTER TABLE businesses ADD COLUMN IF NOT EXISTS template_field_map TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS signature_image TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS signature_text TEXT;
 ALTER TABLE businesses ADD COLUMN IF NOT EXISTS bank_name TEXT NOT NULL DEFAULT '';

@@ -43,6 +43,7 @@ import { createBillingCheckout } from './billing.js';
 import { matchTemplateProfile } from './mappedTemplateRenderer.js';
 import { renderReceiptPng } from './receiptRenderer.js';
 import { storage } from './storage.js';
+import { generateFieldMap } from './templateMapper.js';
 import { compressTemplateBackground, processSignatureImage } from './templateImage.js';
 import { sendModeBTemplateReceipt } from './whatsapp.js';
 
@@ -225,12 +226,31 @@ async function processCustomTemplateUpload(
     width: compressed.width,
     height: compressed.height,
   });
-  const autoTemplateKey: TemplateKey = matchedProfile ? 'mapped_form' : 'custom_bg';
+
+  // Unknown form: ask the vision mapper once to locate its blanks/grid.
+  let autoTemplateKey: TemplateKey = matchedProfile ? 'mapped_form' : 'custom_bg';
+  let autoProfileId: string | null = matchedProfile?.id ?? null;
+  let autoFieldMap: Record<string, unknown> | null = null;
+  let aiMapped = false;
+
+  if (!matchedProfile) {
+    const generated = await generateFieldMap(compressed.dataUri, {
+      width: compressed.width,
+      height: compressed.height,
+    });
+    if (generated) {
+      autoTemplateKey = 'mapped_form';
+      autoProfileId = `ai-${generated.provider}-${Date.now()}`;
+      autoFieldMap = generated.map as unknown as Record<string, unknown>;
+      aiMapped = true;
+    }
+  }
 
   await db.updateBusiness(business.id, {
     customTemplateBg: compressed.dataUri,
     templateKey: autoTemplateKey,
-    templateProfile: matchedProfile?.id ?? null,
+    templateProfile: autoProfileId,
+    templateFieldMap: autoFieldMap,
     receiptCreditsBalance: nextCredits,
     pendingAction: { type: 'none' },
   });
@@ -242,8 +262,10 @@ async function processCustomTemplateUpload(
 
   const activationLine = matchedProfile
     ? `✅ *${matchedProfile.label}* detected and activated for *${business.name}*!`
-    : `✅ Custom receipt background saved & activated for *${business.name}*!`;
-  const usageLine = matchedProfile
+    : aiMapped
+      ? `✅ Your receipt form was read and auto-mapped for *${business.name}*!`
+      : `✅ Custom receipt background saved & activated for *${business.name}*!`;
+  const usageLine = matchedProfile || aiMapped
     ? `Every receipt is now auto-filled into this form like a cashier. It stays active until you *UPDATE TEMPLATE* or *CLEAR TEMPLATE*.`
     : `Send a sale message to preview your new letterhead, or reply *CLEAR TEMPLATE* to revert anytime.`;
 

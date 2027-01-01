@@ -40,6 +40,7 @@ export interface UpdateBusinessInput {
   templateKey?: TemplateKey;
   customTemplateBg?: string | null;
   templateProfile?: string | null;
+  templateFieldMap?: Record<string, unknown> | null;
   signatureImage?: string | null;
   signatureText?: string | null;
   bankName?: string;

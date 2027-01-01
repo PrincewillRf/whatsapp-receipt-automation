@@ -57,6 +57,8 @@ export interface Business {
   customTemplateBg: string | null;
   /** Built-in coordinate-map profile id when templateKey === 'mapped_form'. */
   templateProfile: string | null;
+  /** AI/generated normalized field map for a non-built-in form (JSON). */
+  templateFieldMap: Record<string, unknown> | null;
   signatureImage: string | null;
   signatureText: string | null;
   bankName: string;

@@ -102,6 +102,7 @@ export class SqliteRepository implements DatabaseRepository {
         template_key TEXT NOT NULL DEFAULT 'modern',
         custom_template_bg TEXT,
         template_profile TEXT,
+        template_field_map TEXT,
         signature_image TEXT,
         signature_text TEXT,
         bank_name TEXT NOT NULL DEFAULT '',
@@ -228,6 +229,7 @@ export class SqliteRepository implements DatabaseRepository {
     this.ensureColumn('businesses', 'template_key', "TEXT NOT NULL DEFAULT 'modern'");
     this.ensureColumn('businesses', 'custom_template_bg', 'TEXT');
     this.ensureColumn('businesses', 'template_profile', 'TEXT');
+    this.ensureColumn('businesses', 'template_field_map', 'TEXT');
     this.ensureColumn('businesses', 'signature_image', 'TEXT');
     this.ensureColumn('businesses', 'signature_text', 'TEXT');
     this.ensureColumn('businesses', 'receipt_credits_balance', 'INTEGER NOT NULL DEFAULT 0');
@@ -287,6 +289,11 @@ export class SqliteRepository implements DatabaseRepository {
       templateKey: String(row.template_key || 'modern') as TemplateKey,
       customTemplateBg: row.custom_template_bg ? String(row.custom_template_bg) : null,
       templateProfile: row.template_profile ? String(row.template_profile) : null,
+      templateFieldMap: (() => {
+        if (!row.template_field_map) return null;
+        try { return JSON.parse(String(row.template_field_map)) as Record<string, unknown>; }
+        catch { return null; }
+      })(),
       signatureImage: row.signature_image ? String(row.signature_image) : null,
       signatureText: row.signature_text ? String(row.signature_text) : null,
       bankName: String(row.bank_name ?? ''),
@@ -557,6 +564,10 @@ export class SqliteRepository implements DatabaseRepository {
     if (patch.templateProfile !== undefined) {
       sets.push('template_profile = ?');
       values.push(patch.templateProfile);
+    }
+    if (patch.templateFieldMap !== undefined) {
+      sets.push('template_field_map = ?');
+      values.push(patch.templateFieldMap === null ? null : JSON.stringify(patch.templateFieldMap));
     }
     if (patch.signatureImage !== undefined) {
       sets.push('signature_image = ?');

@@ -69,6 +69,14 @@ export const config = {
     model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
   },
 
+  // Optional multimodal provider used to auto-map arbitrary uploaded forms.
+  // Gemini has a generous free tier (key from Google AI Studio); OpenAI vision
+  // reuses OPENAI_API_KEY + OPENAI_MODEL (gpt-4o-mini supports images).
+  vision: {
+    geminiApiKey: (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim(),
+    geminiModel: process.env.GEMINI_VISION_MODEL || 'gemini-2.0-flash',
+  },
+
   // Paystack billing
   paystack: {
     secretKey: process.env.PAYSTACK_SECRET_KEY || '',

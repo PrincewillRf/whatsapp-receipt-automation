@@ -75,7 +75,7 @@ export interface MappedTemplateProfile {
 // Coordinates measured from the form's actual rule lines (pixel scan of
 // assets/templates/classic-receipt-form.jpg, 489×693). Baselines sit ~3-4px
 // above each underline so typed values rest naturally on the line.
-const CLASSIC_FORM_MAP: TemplateFieldMap = {
+export const CLASSIC_FORM_MAP: TemplateFieldMap = {
   referenceWidth: 489,
   referenceHeight: 693,
   receiptNo: { x: 0.2, y: 0.145, size: 12.5, weight: 700 },
@@ -196,12 +196,17 @@ function formatDate(iso: string): string {
 export async function renderMappedTemplatePng(
   receipt: Receipt,
   business: Business,
-  profile: MappedTemplateProfile = CLASSIC_RECEIPT_FORM_PROFILE
+  explicitMap?: TemplateFieldMap | null
 ): Promise<Buffer> {
   const background = business.customTemplateBg;
   if (!background) throw new Error('Mapped template requires a customTemplateBg image');
 
-  const map = profile.map;
+  // Resolution order: explicitly supplied map (AI-generated/preview) ->
+  // map persisted on the business -> built-in classic form profile.
+  const map: TemplateFieldMap =
+    explicitMap ??
+    (business.templateFieldMap as unknown as TemplateFieldMap | null | undefined) ??
+    CLASSIC_RECEIPT_FORM_PROFILE.map;
   const RW = map.referenceWidth;
   const RH = map.referenceHeight;
   // Output at ~1080 px wide like the other receipt templates.
