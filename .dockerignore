@@ -8,6 +8,7 @@ data
 !.env.example
 *.log
 npm-debug.log*
+tmp-*
 Dockerfile
 .dockerignore
 Neon Conn String.txt

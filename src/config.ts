@@ -27,6 +27,12 @@ export const config = {
   publicBaseUrl: (
     process.env.APP_BASE_URL ||
     process.env.PUBLIC_BASE_URL ||
+    // Render injects its public service URL; this prevents receipt QR links from
+    // accidentally pointing at localhost when no custom domain is configured.
+    process.env.RENDER_EXTERNAL_URL ||
+    (process.env.RENDER_EXTERNAL_HOSTNAME
+      ? `https://${process.env.RENDER_EXTERNAL_HOSTNAME}`
+      : '') ||
     'http://localhost:3000'
   ).replace(/\/+$/, ''),
   platformName: process.env.PLATFORM_NAME || 'SlipBot',
@@ -60,7 +66,7 @@ export const config = {
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     appSecret: process.env.WHATSAPP_APP_SECRET || '',
     receiptTemplateName: process.env.WHATSAPP_RECEIPT_TEMPLATE_NAME || '',
-    apiVersion: process.env.WHATSAPP_API_VERSION || 'v21.0',
+    apiVersion: process.env.WHATSAPP_API_VERSION || 'v23.0',
   },
 
   // Optional AI parser fallback (disabled by default when OPENAI_API_KEY is blank/unset)
@@ -105,6 +111,31 @@ export function getProductionConfigErrors(): string[] {
   if (!/^postgres(?:ql)?:\/\//i.test(config.databaseUrl.trim())) {
     errors.push(
       'DATABASE_URL must be a valid postgres:// or postgresql:// connection string (SQLite fallback is disabled in production).'
+    );
+  }
+
+  if (
+    !config.whatsapp.verifyToken ||
+    config.whatsapp.verifyToken === 'slipbot-verify-token' ||
+    config.whatsapp.verifyToken.trim().length < 16
+  ) {
+    errors.push(
+      'WHATSAPP_VERIFY_TOKEN must be a unique random secret of at least 16 characters, and Meta must use this exact value when subscribing the webhook.'
+    );
+  }
+
+  let publicBaseUrlValid = false;
+  try {
+    const parsed = new URL(config.publicBaseUrl);
+    publicBaseUrlValid =
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !['localhost', '127.0.0.1', '::1'].includes(parsed.hostname.toLowerCase());
+  } catch {
+    publicBaseUrlValid = false;
+  }
+  if (!publicBaseUrlValid) {
+    errors.push(
+      'APP_BASE_URL or PUBLIC_BASE_URL must be the public HTTPS service URL (or use Render, where RENDER_EXTERNAL_URL is detected automatically). Receipt QR links cannot point to localhost in production.'
     );
   }
 

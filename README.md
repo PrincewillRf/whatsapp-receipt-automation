@@ -73,7 +73,7 @@ SlipBot keeps business rules inside small, single-responsibility modules with fu
 
 **Auto-filled client forms (`mapped_form`):** for a designed blank form with labeled blanks and a grid, add a normalized coordinate profile (fields as fractions of the reference image) in `src/services/mappedTemplateRenderer.ts` and a reference image under `assets/templates/`. Uploads are auto-matched by the 64-bit dHash in `src/services/templateImage.ts` (`imageDHash`/`hexHashDistance`); a match activates the profile without manual setup. The classic 7-row Receipt sheet is the built-in `classic-receipt-form-v1` profile. Orders with more than 7 item rows automatically fall back to a flowing layout so no lines are dropped. Filled values use the bundled OFL **Patrick Hand** handwriting face (with Liberation/DejaVu fallbacks for the ₦ glyph).
 
-**Zero-setup for arbitrary client forms:** if an uploaded form does not match a built-in profile, `src/services/templateMapper.ts` asks a multimodal model once to locate its blanks/table grid, validates and clamps the returned coordinates into the same field-map schema, and persists the map on the business (`template_field_map`) — every later receipt then renders deterministically with no further AI calls. Set **`GEMINI_API_KEY`** (free key from Google AI Studio; model defaults to `gemini-2.0-flash`) or reuse **`OPENAI_API_KEY`** with the vision-capable `gpt-4o-mini`. With no key, a failed call, or a low-confidence/incomplete map, the upload safely uses the clean letterhead layout — a broken receipt is never emitted.
+**Zero-setup for arbitrary client forms:** if an uploaded form does not match a built-in profile, `src/services/templateMapper.ts` asks a multimodal model once to locate its blanks/table grid, validates and clamps the returned coordinates into the same field-map schema, and persists the map on the business (`template_field_map`) — every later receipt then renders deterministically with no further AI calls. Set **`GEMINI_API_KEY`** (free key from Google AI Studio; model defaults to `gemini-3.5-flash-lite`) or reuse **`OPENAI_API_KEY`** with the vision-capable `gpt-4o-mini`. With no key, a failed call, or a low-confidence/incomplete map, the upload safely uses the clean letterhead layout — a broken receipt is never emitted.
 
 ## Quick Start (Zero API Keys Needed)
 
@@ -96,9 +96,11 @@ npm test
 
 ## Scaling to Live Production (Free Tier)
 
+> **Follow [PRODUCTION_DEPLOYMENT.md](./PRODUCTION_DEPLOYMENT.md) end-to-end.** It covers the current Meta app/system-user token setup, the exact host env checklist, webhook subscription, smoke tests, and the friend-feedback message template.
+
 1. **Database:** Create a free project on **Supabase** or **Neon**, set `DATABASE_URL=postgresql://...` (schema in `db/schema.postgres.sql` auto-applies on startup).
-2. **Hosting:** Deploy this repo to **Render** (`render.yaml` included), **Railway**, or **Fly.io** (uses `Dockerfile`, runs comfortably on 512MB RAM).
-3. **WhatsApp Cloud API:** Point Meta webhook to `https://your-domain/webhooks/whatsapp`, set `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, and `WHATSAPP_APP_SECRET`. On first boot, the env number auto-seeds into `whatsapp_channels` as the default active line; add or rotate lines anytime from the Owner Admin UI.
+2. **Hosting:** For a stable free test link, deploy to **Render** Free (`render.yaml` included; URL is permanent but the service sleeps when idle). Back4App Containers also works from the `Dockerfile`, but its free URL expires about 60 minutes after each deploy — use it for an immediate demo or a paid container, not async friend feedback.
+3. **WhatsApp Cloud API:** Point Meta webhook to `https://your-domain/webhooks/whatsapp`, subscribe to `messages`, and set `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, and `WHATSAPP_APP_SECRET`. On first boot, the env number auto-seeds into `whatsapp_channels` as the default active line; add or rotate lines anytime from the Owner Admin UI.
 4. **Paystack Billing:** Set `PAYSTACK_SECRET_KEY` and point Paystack webhook to `https://your-domain/webhooks/paystack`.
 5. **Protect Admin API:** Set `ADMIN_API_KEY` in production. The web UI attaches all navigation/simulator handlers before fetching protected `/api/admin/*` endpoints and displays an inline **Enter Admin Key** unlock prompt on `401 Unauthorized` (sent via the `x-admin-key` header and stored only in `sessionStorage` for the current tab).
 

@@ -32,5 +32,16 @@ services:
         sync: false
       - key: WHATSAPP_APP_SECRET
         sync: false
+      - key: WHATSAPP_API_VERSION
+        value: "v23.0"
+      # APP_BASE_URL/PUBLIC_BASE_URL are optional on Render: the app detects
+      # RENDER_EXTERNAL_URL automatically. Set APP_BASE_URL only for a custom
+      # domain.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_VISION_MODEL
+        value: "gemini-3.5-flash-lite"
+      - key: OPENAI_API_KEY
+        sync: false
       - key: PAYSTACK_SECRET_KEY
         sync: false
