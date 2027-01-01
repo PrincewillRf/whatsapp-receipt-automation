@@ -70,6 +70,22 @@ async function start(): Promise<void> {
   );
   app.use(express.urlencoded({ extended: true }));
 
+  // Lightweight access/audit log for local preview monitoring.
+  app.use((req, res, next) => {
+    const started = Date.now();
+    res.on('finish', () => {
+      const path = req.path || '';
+      // Skip noisy static assets (but still log /api/receipts/*/image.png).
+      if (/\.(?:js|css|woff2?|ttf|jpe?g|svg|ico|map)$/i.test(path) && !path.startsWith('/api/')) return;
+      const ms = Date.now() - started;
+      const line = `[http] ${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms}ms)`;
+      if (res.statusCode >= 500) console.error(line);
+      else if (res.statusCode >= 400) console.warn(line);
+      else console.log(line);
+    });
+    next();
+  });
+
   // Basic abuse protection (generous enough for normal merchant usage).
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
