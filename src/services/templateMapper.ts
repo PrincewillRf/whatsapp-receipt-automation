@@ -52,25 +52,37 @@ export interface GeneratedFieldMap {
 }
 
 const PROMPT = `You are mapping a blank printed receipt/invoice FORM image so software can fill its blank fields like a human cashier.
-Coordinates MUST be normalized fractions of the image width/height, origin top-left, values between 0 and 1.
+Use INTEGER coordinates normalized to a 0..1000 grid of the image: x and width are relative to image width, y and height relative to image height. Origin is top-left. (So a point halfway across and a quarter down is x=500, y=250.)
 For each field give the blank writing AREA as a box {x,y,w,h}: x,y = top-left of the empty line/cell where a value is written (NOT the printed label), w/h approximate.
-For the item table give column anchor x fractions (descX = left edge of description text; qtyX = center of QTY column; priceX = RIGHT edge where price numbers end; totalX = RIGHT edge where total numbers end), firstRowY = vertical center of the FIRST empty item row, rowHeight = fraction height of one row, rows = number of empty item rows.
-For totals give the baseline-ish y of the Subtotal/Discount/Total value rows and valueX = right edge of the totals value column.
+For the item table give column anchor x values (descX = left edge of description text; qtyX = CENTER of QTY column; priceX = RIGHT edge where price numbers end; totalX = RIGHT edge where total numbers end), firstRowY = vertical center of the FIRST empty item row, rowHeight = height of one row, rows = number of empty item rows.
+For totals give the y of the Subtotal/Discount/Total value rows and valueX = right edge of the totals value column.
 For notes give x and firstY of the first writing line inside the Notes box and stepY line spacing.
 Only include fields you can locate confidently. Respond with ONE JSON object, no markdown, exactly this shape:
-{"confidence":0.0,"fields":{"receiptNo":{"x":0,"y":0,"w":0.2,"h":0.02},"receiptDate":{},"fromName":{},"fromAddress":{},"customerName":{},"customerPhone":{}},"table":{"descX":0.06,"qtyX":0.64,"priceX":0.8,"totalX":0.94,"firstRowY":0.565,"rowHeight":0.038,"rows":7},"totals":{"subtotalY":0.85,"discountY":0.925,"totalY":0.963,"valueX":0.94},"notes":{"x":0.055,"firstY":0.872,"stepY":0.023}}`;
+{"confidence":0.0,"fields":{"receiptNo":{"x":190,"y":133,"w":200,"h":20},"receiptDate":{},"fromName":{},"fromAddress":{},"customerName":{},"customerPhone":{}},"table":{"descX":58,"qtyX":640,"priceX":800,"totalX":942,"firstRowY":560,"rowHeight":38,"rows":7},"totals":{"subtotalY":850,"discountY":925,"totalY":962,"valueX":942},"notes":{"x":55,"firstY":880,"stepY":23}}`;
 
-function clamp01(n: unknown, fallback: number): number {
-  const v = typeof n === 'number' && Number.isFinite(n) ? n : fallback;
-  return Math.min(1, Math.max(0, v));
+type Dims = { width?: number; height?: number };
+
+/**
+ * Converts one coordinate component to a 0..1 fraction. Vision models return
+ * either 0..1 fractions, Gemini-style 0..1000 integers, or occasionally raw
+ * pixel values — detect the scale from the value itself.
+ */
+function scaleX(v: unknown, fallback: number, dims?: Dims): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  let out: number;
+  if (n <= 1.5) out = n;
+  else if (n <= 1000) out = n / 1000;
+  else out = n / (dims?.width ?? 1000);
+  return Math.min(1, Math.max(0, out));
 }
 
-/** Baseline y for text inside a box (boxes describe the writing area). */
-function boxBaseline(b: RawBox | undefined, fallbackY: number): { x: number; y: number } {
-  if (!b) return { x: 0.06, y: fallbackY };
-  const x = clamp01(b.x, 0.06) + 0.004;
-  const y = clamp01(b.y, fallbackY) + clamp01(b.h, 0.02) * 0.72;
-  return { x: Math.min(0.96, x), y: Math.min(0.985, y) };
+function scaleY(v: unknown, fallback: number, dims?: Dims): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  let out: number;
+  if (n <= 1.5) out = n;
+  else if (n <= 1000) out = n / 1000;
+  else out = n / (dims?.height ?? 1000);
+  return Math.min(1, Math.max(0, out));
 }
 
 function parseModelJson(text: string): RawMapping | null {
@@ -91,30 +103,38 @@ function parseModelJson(text: string): RawMapping | null {
  * Converts the model's boxes into the renderer's field map. Returns null when
  * the mapping is missing the anchors required to render a sane receipt.
  */
-export function normalizeVisionMapping(raw: RawMapping): TemplateFieldMap | null {
+export function normalizeVisionMapping(raw: RawMapping, dims?: Dims): TemplateFieldMap | null {
   const f = raw.fields ?? {};
   const t = raw.table ?? {};
   const totals = raw.totals ?? {};
   const notes = raw.notes ?? {};
 
-  const name = boxBaseline(f.customerName, 0.35);
-  const tableFirstY = clamp01(t.firstRowY, 0);
-  const totalY = clamp01(totals.totalY, 0);
+  // Box top-left + ~0.72 of box height ≈ text baseline.
+  const box = (b: RawBox | undefined, fbY: number): { x: number; y: number } => {
+    if (!b) return { x: 0.06, y: fbY };
+    return {
+      x: Math.min(0.96, scaleX(b.x, 0.06, dims) + 0.004),
+      y: Math.min(0.985, scaleY(b.y, fbY, dims) + scaleY(b.h, 0.02, dims) * 0.72),
+    };
+  };
+
+  const name = box(f.customerName, 0.35);
+  const tableFirstY = scaleY(t.firstRowY, 0, dims);
+  const totalY = scaleY(totals.totalY, 0, dims);
 
   // Require the three anchors that make the result recognizably a receipt.
   if (!f.customerName || tableFirstY <= 0 || totalY <= 0) return null;
 
-  const receiptNo = boxBaseline(f.receiptNo, 0.145);
-  const receiptDate = boxBaseline(f.receiptDate, 0.191);
-  const fromName = boxBaseline(f.fromName, 0.125);
-  const fromAddr1 = boxBaseline(f.fromAddress, 0.162);
-  const fromAddr2 = { x: clamp01(f.fromAddress?.x, 0.56), y: Math.min(0.985, fromAddr1.y + 0.036) };
-  const phone = boxBaseline(f.customerPhone, 0.462);
+  const receiptNo = box(f.receiptNo, 0.145);
+  const receiptDate = box(f.receiptDate, 0.191);
+  const fromName = box(f.fromName, 0.125);
+  const fromAddr1 = box(f.fromAddress, 0.162);
+  const phone = box(f.customerPhone, 0.462);
 
-  const descX = clamp01(t.descX, 0.059);
-  const qtyX = clamp01(t.qtyX, 0.64);
-  const priceX = clamp01(t.priceX, 0.8);
-  const totalX = clamp01(t.totalX, 0.945);
+  const descX = scaleX(t.descX, 0.059, dims);
+  const qtyX = scaleX(t.qtyX, 0.64, dims);
+  const priceX = scaleX(t.priceX, 0.8, dims);
+  const totalX = scaleX(t.totalX, 0.945, dims);
   // Guard against mis-ordered column anchors.
   const columnsSane = descX < qtyX && qtyX < priceX && priceX < totalX;
 
@@ -125,7 +145,7 @@ export function normalizeVisionMapping(raw: RawMapping): TemplateFieldMap | null
     receiptDate: { x: receiptDate.x, y: receiptDate.y, size: 12 },
     fromName: { x: fromName.x, y: fromName.y, size: 12.5, weight: 700 },
     fromAddr1: { x: fromAddr1.x, y: fromAddr1.y, size: 11.5 },
-    fromAddr2: { x: fromAddr2.x, y: fromAddr2.y, size: 11.5 },
+    fromAddr2: { x: Math.min(0.96, scaleX(f.fromAddress?.x, 0.56, dims)), y: Math.min(0.985, fromAddr1.y + 0.036), size: 11.5 },
     customerName: { x: name.x, y: name.y, size: 12.5 },
     customerPhone: { x: phone.x, y: phone.y, size: 11.5 },
     table: {
@@ -134,18 +154,18 @@ export function normalizeVisionMapping(raw: RawMapping): TemplateFieldMap | null
       priceX: columnsSane ? priceX : 0.8,
       totalX: columnsSane ? totalX : 0.945,
       firstBaselineY: tableFirstY,
-      rowStepY: clamp01(t.rowHeight, 0.039) || 0.039,
+      rowStepY: scaleY(t.rowHeight, 0.039, dims) || 0.039,
       maxRows: Math.max(3, Math.min(12, Math.round(t.rows ?? 7))),
       descSize: 11.5,
       numSize: 11,
       descMaxChars: 38,
     },
-    subtotal: { x: clamp01(totals.valueX, 0.945), y: clamp01(totals.subtotalY, totalY - 0.108), size: 12, anchor: 'end' },
-    discount: { x: clamp01(totals.valueX, 0.945), y: clamp01(totals.discountY, totalY - 0.034), size: 12, anchor: 'end' },
-    total: { x: clamp01(totals.valueX, 0.945), y: totalY, size: 13, weight: 700, anchor: 'end' },
-    notesX: clamp01(notes.x, 0.055),
-    notesFirstY: clamp01(notes.firstY, 0.884),
-    notesStepY: clamp01(notes.stepY, 0.023) || 0.023,
+    subtotal: { x: scaleX(totals.valueX, 0.945, dims), y: scaleY(totals.subtotalY, totalY - 0.108, dims), size: 12, anchor: 'end' },
+    discount: { x: scaleX(totals.valueX, 0.945, dims), y: scaleY(totals.discountY, totalY - 0.034, dims), size: 12, anchor: 'end' },
+    total: { x: scaleX(totals.valueX, 0.945, dims), y: totalY, size: 13, weight: 700, anchor: 'end' },
+    notesX: scaleX(notes.x, 0.055, dims),
+    notesFirstY: scaleY(notes.firstY, 0.884, dims),
+    notesStepY: scaleY(notes.stepY, 0.023, dims) || 0.023,
     notesSize: 10.5,
     notesMaxLines: 4,
   };
@@ -213,7 +233,7 @@ async function callOpenAiVision(dataUri: string): Promise<string | null> {
  */
 export async function generateFieldMap(
   dataUri: string,
-  _dimensions?: { width: number; height: number }
+  dimensions?: { width: number; height: number }
 ): Promise<GeneratedFieldMap | null> {
   try {
     const provider: 'gemini' | 'openai' = config.vision.geminiApiKey ? 'gemini' : 'openai';
@@ -221,7 +241,7 @@ export async function generateFieldMap(
     if (!rawText) return null;
     const raw = parseModelJson(rawText);
     if (!raw) return null;
-    const map = normalizeVisionMapping(raw);
+    const map = normalizeVisionMapping(raw, dimensions);
     if (!map) {
       console.warn('[templateMapper] vision mapping missing required anchors; falling back to letterhead');
       return null;
