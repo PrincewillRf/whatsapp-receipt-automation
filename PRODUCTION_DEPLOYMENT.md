@@ -114,7 +114,7 @@ Render's blueprint can auto-generate both for a **new** service. On Back4App/man
 | `WHATSAPP_APP_SECRET` | Meta App Secret from §2.4. |
 | `WHATSAPP_ACCESS_TOKEN` | System-user token from §2.3. |
 | `WHATSAPP_PHONE_NUMBER_ID` | Phone Number ID from §2.2 (not the display number). |
-| `WHATSAPP_API_VERSION` | `v23.0` |
+| `WHATSAPP_API_VERSION` | `v27.0` |
 | `GEMINI_API_KEY` | Same Gemini key currently in your local `.env`. |
 | `GEMINI_VISION_MODEL` | `gemini-3.5-flash-lite` |
 | `SIMULATOR_ENABLED` | `false` (already in `render.yaml`). |
@@ -264,7 +264,7 @@ WHATSAPP_VERIFY_TOKEN=<16+ random chars>
 WHATSAPP_APP_SECRET=<Meta App Secret>
 WHATSAPP_ACCESS_TOKEN=<Meta system-user token>
 WHATSAPP_PHONE_NUMBER_ID=<Meta Phone Number ID>
-WHATSAPP_API_VERSION=v23.0
+WHATSAPP_API_VERSION=v27.0
 GEMINI_API_KEY=<your existing Gemini key>
 GEMINI_VISION_MODEL=gemini-3.5-flash-lite
 SIMULATOR_ENABLED=false

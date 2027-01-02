@@ -186,8 +186,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
 CREATE TABLE IF NOT EXISTS processed_webhooks (
   event_id TEXT PRIMARY KEY,
   source TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'processing',
+  error TEXT
 );
+
+-- Safe idempotent upgrades for existing deployments (webhook outcome diagnostics)
+ALTER TABLE processed_webhooks ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'processing';
+ALTER TABLE processed_webhooks ADD COLUMN IF NOT EXISTS error TEXT;
 
 -- Seed default pricing & quota rules (never overwrite admin edits)
 INSERT INTO app_settings (key, value, description) VALUES

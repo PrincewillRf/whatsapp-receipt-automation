@@ -690,12 +690,26 @@ export class PostgresRepository implements DatabaseRepository {
     const id = eventId.trim();
     if (!id) return true;
     const res = await this.pool.query(
-      `INSERT INTO processed_webhooks (event_id, source, created_at)
-       VALUES ($1, $2, $3)
+      `INSERT INTO processed_webhooks (event_id, source, created_at, status)
+       VALUES ($1, $2, $3, 'processing')
        ON CONFLICT (event_id) DO NOTHING`,
       [id, source, new Date().toISOString()]
     );
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async markWebhookEventOutcome(
+    eventId: string,
+    source: 'whatsapp' | 'paystack',
+    status: 'processing' | 'done' | 'failed' | 'ignored',
+    error?: string
+  ): Promise<void> {
+    const id = eventId.trim();
+    if (!id) return;
+    await this.pool.query(
+      `UPDATE processed_webhooks SET status = $1, error = $2 WHERE event_id = $3 AND source = $4`,
+      [status, error ? error.slice(0, 500) : null, id, source]
+    );
   }
 
   async createPayment(

@@ -66,7 +66,7 @@ export const config = {
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     appSecret: process.env.WHATSAPP_APP_SECRET || '',
     receiptTemplateName: process.env.WHATSAPP_RECEIPT_TEMPLATE_NAME || '',
-    apiVersion: process.env.WHATSAPP_API_VERSION || 'v23.0',
+    apiVersion: process.env.WHATSAPP_API_VERSION || 'v27.0',
   },
 
   // Optional AI parser fallback (disabled by default when OPENAI_API_KEY is blank/unset)

@@ -161,6 +161,13 @@ export interface DatabaseRepository {
   // Webhook idempotency
   /** Atomically records a webhook event ID. Returns true on first sight, false if duplicate. */
   claimWebhookEvent(eventId: string, source: 'whatsapp' | 'paystack'): Promise<boolean>;
+  /** Records the processing outcome of a claimed webhook event (diagnostics; never throws to callers). */
+  markWebhookEventOutcome(
+    eventId: string,
+    source: 'whatsapp' | 'paystack',
+    status: 'processing' | 'done' | 'failed' | 'ignored',
+    error?: string
+  ): Promise<void>;
 
   // Billing / payments
   createPayment(input: Omit<PaymentRecord, 'id' | 'createdAt' | 'paidAt'>): Promise<PaymentRecord>;

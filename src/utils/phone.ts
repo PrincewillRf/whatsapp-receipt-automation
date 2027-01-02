@@ -2,7 +2,8 @@
  * Normalizes phone numbers to digits-only international format (e.g. 2348031234567).
  * Handles local Nigerian numbers (0803..., 0901..., 070..., 081...) by default.
  */
-export function normalizePhone(raw: string, defaultCountryCode = '234'): string {
+export function normalizePhone(raw: string | null | undefined, defaultCountryCode = '234'): string {
+  if (!raw) return '';
   const digits = raw.replace(/\D+/g, '');
   if (!digits) return '';
 

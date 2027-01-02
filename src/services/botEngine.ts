@@ -859,6 +859,37 @@ export async function handleIncomingBotMessage(
   msg: IncomingBotMessage
 ): Promise<OutgoingBotReply[]> {
   const sender = normalizePhone(msg.senderPhone);
+  const senderUserId = msg.senderUserId?.trim() || undefined;
+
+  // BSUID-only sender (Meta username mode hid the phone number): there is no
+  // phone to key a business account on yet. Log the attempt and reply via the
+  // BSUID recipient path explaining the limitation — never guess a phone from
+  // the alphanumeric user ID.
+  if (!sender && senderUserId) {
+    const inBody = (msg.text || '').trim();
+    await db.logChatMessage({
+      businessId: null,
+      senderPhone: senderUserId,
+      direction: 'in',
+      messageType: msg.imageBuffer ? 'image' : 'text',
+      body: inBody || '[Image]',
+      mediaUrl: null,
+      receiptNumber: null,
+    });
+    const replyText =
+      `👋 Welcome to *${config.platformName}*! WhatsApp didn't share your phone number with us (username mode), and SlipBot accounts are phone-based. Please send *START* from a WhatsApp account that shares its phone number so we can create your business account.`;
+    await db.logChatMessage({
+      businessId: null,
+      senderPhone: senderUserId,
+      direction: 'out',
+      messageType: 'text',
+      body: replyText,
+      mediaUrl: null,
+      receiptNumber: null,
+    });
+    return [{ to: senderUserId, recipientUserId: senderUserId, type: 'text', text: replyText }];
+  }
+
   if (!sender) {
     return [textReply(msg.senderPhone, 'Could not identify sender phone number.')];
   }
@@ -914,12 +945,28 @@ export async function handleIncomingBotMessage(
       return replies;
     }
 
-    return [
-      textReply(
-        sender,
-        `👋 Welcome to *${config.platformName}*!\nSend *START* to create your free business receipt account in 1 minute (${config.freeMonthlyLimit} free PNG receipts/month, default *₦ NGN*).`
-      ),
-    ];
+    // Unknown sender, not a greeting: still log IN/OUT (businessId null) so
+    // the attempt is visible in chat history instead of silently dropped.
+    const welcomeText = `👋 Welcome to *${config.platformName}*!\nSend *START* to create your free business receipt account in 1 minute (${config.freeMonthlyLimit} free PNG receipts/month, default *₦ NGN*).`;
+    await db.logChatMessage({
+      businessId: null,
+      senderPhone: sender,
+      direction: 'in',
+      messageType: msg.imageBuffer ? 'image' : 'text',
+      body: text || '[Image]',
+      mediaUrl: null,
+      receiptNumber: null,
+    });
+    await db.logChatMessage({
+      businessId: null,
+      senderPhone: sender,
+      direction: 'out',
+      messageType: 'text',
+      body: welcomeText,
+      mediaUrl: null,
+      receiptNumber: null,
+    });
+    return [textReply(sender, welcomeText)];
   }
 
   const { business, role } = member;

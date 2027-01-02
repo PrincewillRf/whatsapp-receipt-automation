@@ -33,7 +33,7 @@ services:
       - key: WHATSAPP_APP_SECRET
         sync: false
       - key: WHATSAPP_API_VERSION
-        value: "v23.0"
+        value: "v27.0"
       # APP_BASE_URL/PUBLIC_BASE_URL are optional on Render: the app detects
       # RENDER_EXTERNAL_URL automatically. Set APP_BASE_URL only for a custom
       # domain.

@@ -215,7 +215,9 @@ export class SqliteRepository implements DatabaseRepository {
       CREATE TABLE IF NOT EXISTS processed_webhooks (
         event_id TEXT PRIMARY KEY,
         source TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'processing',
+        error TEXT
       );
     `);
 
@@ -248,6 +250,8 @@ export class SqliteRepository implements DatabaseRepository {
     this.ensureColumn('receipts', 'amount_paid', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('receipts', 'balance_due', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('receipts', 'payment_status', "TEXT NOT NULL DEFAULT 'PAID'");
+    this.ensureColumn('processed_webhooks', 'status', "TEXT NOT NULL DEFAULT 'processing'");
+    this.ensureColumn('processed_webhooks', 'error', 'TEXT');
 
     // Seed default app_settings without overwriting admin edits
     const now = new Date().toISOString();
@@ -953,9 +957,25 @@ export class SqliteRepository implements DatabaseRepository {
     const id = eventId.trim();
     if (!id) return true;
     const res = this.db
-      .prepare('INSERT OR IGNORE INTO processed_webhooks (event_id, source, created_at) VALUES (?, ?, ?)')
+      .prepare(
+        `INSERT OR IGNORE INTO processed_webhooks (event_id, source, created_at, status)
+         VALUES (?, ?, ?, 'processing')`
+      )
       .run(id, source, new Date().toISOString());
     return Number(res.changes) > 0;
+  }
+
+  async markWebhookEventOutcome(
+    eventId: string,
+    source: 'whatsapp' | 'paystack',
+    status: 'processing' | 'done' | 'failed' | 'ignored',
+    error?: string
+  ): Promise<void> {
+    const id = eventId.trim();
+    if (!id) return;
+    this.db
+      .prepare('UPDATE processed_webhooks SET status = ?, error = ? WHERE event_id = ? AND source = ?')
+      .run(status, error ? error.slice(0, 500) : null, id, source);
   }
 
   async createPayment(

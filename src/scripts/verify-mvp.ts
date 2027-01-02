@@ -26,7 +26,9 @@ import {
   paystackChargeMatches,
   verifyPaystackSignature,
 } from '../services/billing.js';
+import { parseWhatsAppWebhookPayload } from '../routes/webhooks.js';
 import { handleIncomingBotMessage } from '../services/botEngine.js';
+import { normalizePhone } from '../utils/phone.js';
 import { Resvg } from '@resvg/resvg-js';
 import { matchTemplateProfile } from '../services/mappedTemplateRenderer.js';
 import { getRenderConcurrencyStats, renderReceiptPng } from '../services/receiptRenderer.js';
@@ -587,7 +589,123 @@ async function run() {
   assert.equal(await db.claimWebhookEvent('wamid.HBgLMjM0ODAz', 'whatsapp'), false);
   assert.equal(await db.claimWebhookEvent('SLIP-TEST-REF-1', 'paystack'), true);
   assert.equal(await db.claimWebhookEvent('SLIP-TEST-REF-1', 'paystack'), false);
+  await db.markWebhookEventOutcome('wamid.HBgLMjM0ODAz', 'whatsapp', 'failed', 'simulated failure');
+  assert.equal(await db.claimWebhookEvent('wamid.HBgLMjM0ODAz', 'whatsapp'), false);
   console.log('✓ processed_webhooks deduplicates WhatsApp message IDs & Paystack references');
+
+  // 4a-2. Meta webhook payload parsing (classic phone, wa_id-only, BSUID-only, statuses)
+  const classicPayload = {
+    entry: [
+      {
+        id: 'WABA123',
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              messaging_product: 'whatsapp',
+              metadata: { phone_number_id: 'PN1', display_phone_number: '2348000000000' },
+              contacts: [{ wa_id: '2348012345678', user_id: 'US.classic1', profile: { name: 'Ada' } }],
+              messages: [
+                { id: 'wamid.classic', from: '2348012345678', from_user_id: 'US.classic1', type: 'text', text: { body: 'START' } },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const classic = parseWhatsAppWebhookPayload(classicPayload);
+  assert.equal(classic.length, 1);
+  assert.equal(classic[0].waId, '2348012345678');
+  assert.equal(classic[0].userId, 'US.classic1');
+  assert.equal(classic[0].profileName, 'Ada');
+  assert.equal(classic[0].text, 'START');
+
+  const waOnlyPayload = {
+    entry: [
+      {
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              metadata: { phone_number_id: 'PN1' },
+              contacts: [{ wa_id: '2348098765432', user_id: 'US.waonly1', profile: { name: 'Tunde' } }],
+              messages: [{ id: 'wamid.waonly', from_user_id: 'US.waonly1', type: 'text', text: { body: 'HI' } }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const waOnly = parseWhatsAppWebhookPayload(waOnlyPayload);
+  assert.equal(waOnly.length, 1);
+  assert.equal(waOnly[0].waId, '2348098765432');
+  assert.equal(waOnly[0].userId, 'US.waonly1');
+
+  const bsuidPayload = {
+    entry: [
+      {
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              metadata: { phone_number_id: 'PN1' },
+              contacts: [{ user_id: 'US.bsuidonly', profile: { username: 'ada.shop' } }],
+              messages: [{ id: 'wamid.bsuid', from: 'US.bsuidonly', type: 'text', text: { body: 'START' } }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const bsuidParsed = parseWhatsAppWebhookPayload(bsuidPayload);
+  assert.equal(bsuidParsed.length, 1);
+  assert.equal(bsuidParsed[0].waId, undefined);
+  assert.equal(bsuidParsed[0].userId, 'US.bsuidonly');
+
+  const statusesPayload = {
+    entry: [
+      {
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              metadata: { phone_number_id: 'PN1' },
+              statuses: [{ id: 'wamid.classic', status: 'delivered', recipient_id: '2348012345678' }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(parseWhatsAppWebhookPayload(statusesPayload).length, 0);
+  assert.equal(normalizePhone(undefined), '');
+  assert.equal(normalizePhone(null), '');
+  console.log('✓ WhatsApp payload parser handles classic / wa_id-only / BSUID-only / statuses shapes');
+
+  // 4a-3. Unknown senders are logged; BSUID-only START replies via recipient addressing
+  const unknownSender = '2348019990001';
+  const unknownReplies = await handleIncomingBotMessage(db, {
+    senderPhone: unknownSender,
+    text: 'Good afternoon',
+    channel: 'simulator',
+  });
+  assert.equal(unknownReplies.length, 1);
+  const unknownChats = await db.listChatMessages(unknownSender, 10);
+  assert.ok(unknownChats.length >= 2);
+  assert.ok(unknownChats.every((c) => c.businessId === null));
+
+  const bizCountBefore = (await db.listBusinesses()).length;
+  const bsuidReplies = await handleIncomingBotMessage(db, {
+    senderPhone: '',
+    senderUserId: 'US.testbsuid123',
+    text: 'START',
+    channel: 'whatsapp',
+  });
+  assert.equal(bsuidReplies.length, 1);
+  assert.equal(bsuidReplies[0].recipientUserId, 'US.testbsuid123');
+  assert.equal((await db.listBusinesses()).length, bizCountBefore);
+  console.log('✓ Unknown senders logged; BSUID-only START replies via recipient addressing without creating a phone-keyed business');
 
   // 4b. Cryptographic Webhook Signature Verification
   const rawPayload = Buffer.from(JSON.stringify({ hello: 'slipbot' }));

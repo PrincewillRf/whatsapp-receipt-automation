@@ -113,7 +113,8 @@ export async function seedDefaultChannelFromEnv(
  * Resolution order:
  * 1. Exact active match for `phoneNumberId` (used for incoming Meta webhooks).
  * 2. Active default channel from `whatsapp_channels`.
- * 3. `.env` fallback ONLY if no channels are stored in DB at all.
+ * 3. `.env` fallback ONLY if no channels are stored in DB at all (once rows
+ *    exist, the DB is the source of truth — env changes never hijack replies).
  *
  * @param db - Active database repository.
  * @param phoneNumberId - Optional `metadata.phone_number_id` from Meta webhook payload.
@@ -144,8 +145,11 @@ export async function resolveWhatsAppChannel(
     };
   }
 
-  // Last-resort env fallback for stateless scripts or if DB table hasn't been seeded yet
-  if (config.whatsapp.phoneNumberId && config.whatsapp.accessToken) {
+  // Last-resort env fallback ONLY when the DB has no channels at all (pre-seed
+  // first boot / stateless scripts). Once any row exists — even inactive —
+  // env credentials must not silently override the DB-configured lines.
+  const existing = await db.listWhatsAppChannels();
+  if (existing.length === 0 && config.whatsapp.phoneNumberId && config.whatsapp.accessToken) {
     return {
       phoneNumberId: config.whatsapp.phoneNumberId,
       accessToken: config.whatsapp.accessToken,

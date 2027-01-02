@@ -8,10 +8,29 @@ export function isWhatsAppConfigured(): boolean {
   return Boolean(config.whatsapp.accessToken && config.whatsapp.phoneNumberId);
 }
 
+const META_FETCH_TIMEOUT_MS = 15_000;
+
+/** fetch with a hard timeout so a hung Meta call cannot stall the webhook batch forever. */
+async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), META_FETCH_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function resolveCreds(channel?: WhatsAppChannelCredentials | null): WhatsAppChannelCredentials | null {
   if (channel?.phoneNumberId && channel?.accessToken) {
     return channel;
   }
+  // An explicitly resolved null (webhook/checkout paths go through
+  // resolveWhatsAppChannel, which already applied the gated env fallback)
+  // must NOT silently fall back to env credentials here — that would hijack
+  // replies to an old seeded line. Only stateless callers that pass
+  // `undefined` may use the env fallback.
+  if (channel === null) return null;
   if (config.whatsapp.phoneNumberId && config.whatsapp.accessToken) {
     return {
       phoneNumberId: config.whatsapp.phoneNumberId,
@@ -20,6 +39,14 @@ function resolveCreds(channel?: WhatsAppChannelCredentials | null): WhatsAppChan
     };
   }
   return null;
+}
+
+/** Builds the addressing fields for a send: phone `to`, or BSUID `recipient` when no phone is known. */
+function addressingFields(to: string, recipientUserId?: string): Record<string, unknown> {
+  if (recipientUserId) {
+    return { recipient_type: 'individual', recipient: recipientUserId };
+  }
+  return { to };
 }
 
 export function verifyWhatsAppSignature(
@@ -48,15 +75,16 @@ function graphBaseUrl(phoneNumberId: string): string {
 export async function sendWhatsAppText(
   to: string,
   body: string,
-  channel?: WhatsAppChannelCredentials | null
+  channel?: WhatsAppChannelCredentials | null,
+  recipientUserId?: string
 ): Promise<boolean> {
   const creds = resolveCreds(channel);
   if (!creds) {
-    console.log(`[WhatsApp dry-run text -> ${to}] ${body.slice(0, 120)}...`);
+    console.log(`[WhatsApp dry-run text -> ${recipientUserId ? 'bsuid' : to}] ${body.slice(0, 120)}...`);
     return false;
   }
 
-  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
+  const resp = await fetchWithTimeout(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${creds.accessToken}`,
@@ -64,7 +92,7 @@ export async function sendWhatsAppText(
     },
     body: JSON.stringify({
       messaging_product: 'whatsapp',
-      to,
+      ...addressingFields(to, recipientUserId),
       type: 'text',
       text: { body },
     }),
@@ -91,7 +119,7 @@ export async function uploadWhatsAppMedia(
   form.append('type', mimeType);
   form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType }), filename);
 
-  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/media`, {
+  const resp = await fetchWithTimeout(`${graphBaseUrl(creds.phoneNumberId)}/media`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${creds.accessToken}`,
@@ -113,18 +141,19 @@ export async function sendWhatsAppImage(
   buffer: Buffer,
   caption: string,
   filename = 'receipt.png',
-  channel?: WhatsAppChannelCredentials | null
+  channel?: WhatsAppChannelCredentials | null,
+  recipientUserId?: string
 ): Promise<boolean> {
   const creds = resolveCreds(channel);
   if (!creds) {
-    console.log(`[WhatsApp dry-run image -> ${to}] (${buffer.length} bytes) ${caption}`);
+    console.log(`[WhatsApp dry-run image -> ${recipientUserId ? 'bsuid' : to}] (${buffer.length} bytes) ${caption}`);
     return false;
   }
 
   const mediaId = await uploadWhatsAppMedia(buffer, 'image/png', filename, creds);
   if (!mediaId) return false;
 
-  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
+  const resp = await fetchWithTimeout(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${creds.accessToken}`,
@@ -132,7 +161,7 @@ export async function sendWhatsAppImage(
     },
     body: JSON.stringify({
       messaging_product: 'whatsapp',
-      to,
+      ...addressingFields(to, recipientUserId),
       type: 'image',
       image: {
         id: mediaId,
@@ -181,7 +210,7 @@ export async function sendModeBTemplateReceipt(
   }
 
   const totalFormatted = formatMoney(receipt.total, receipt.currencySymbol, receipt.currencyCode);
-  const resp = await fetch(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
+  const resp = await fetchWithTimeout(`${graphBaseUrl(creds.phoneNumberId)}/messages`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${creds.accessToken}`,
@@ -229,17 +258,23 @@ export async function downloadWhatsAppMedia(
   const creds = resolveCreds(channel);
   if (!creds) return null;
 
-  const metaResp = await fetch(
+  const metaResp = await fetchWithTimeout(
     `https://graph.facebook.com/${config.whatsapp.apiVersion}/${mediaId}`,
     {
       headers: { Authorization: `Bearer ${creds.accessToken}` },
     }
   );
-  if (!metaResp.ok) return null;
+  if (!metaResp.ok) {
+    console.warn('[whatsapp] media metadata fetch failed:', mediaId.slice(-6), metaResp.status);
+    return null;
+  }
   const meta = (await metaResp.json()) as { url?: string; mime_type?: string };
-  if (!meta.url) return null;
+  if (!meta.url) {
+    console.warn('[whatsapp] media metadata missing url:', mediaId.slice(-6));
+    return null;
+  }
 
-  const fileResp = await fetch(meta.url, {
+  const fileResp = await fetchWithTimeout(meta.url, {
     headers: { Authorization: `Bearer ${creds.accessToken}` },
   });
   if (!fileResp.ok) return null;

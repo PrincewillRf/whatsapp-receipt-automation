@@ -218,7 +218,10 @@ export interface ParsedSale {
 }
 
 export interface IncomingBotMessage {
+  /** Sender phone in digits/international format when Meta shares it; '' when only a BSUID is available (username mode). */
   senderPhone: string;
+  /** Meta business-scoped user ID (BSUID / user_id) when the sender's phone number is not shared. */
+  senderUserId?: string;
   text?: string;
   imageBuffer?: Buffer;
   imageMimeType?: string;
@@ -230,6 +233,8 @@ export interface IncomingBotMessage {
 
 export interface OutgoingBotReply {
   to: string;
+  /** BSUID addressing for users who only expose a user_id (no phone). When set, sends use `recipient` instead of `to`. */
+  recipientUserId?: string;
   type: 'text' | 'image';
   text?: string;
   caption?: string;

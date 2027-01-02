@@ -60,6 +60,23 @@ async function start(): Promise<void> {
   app.use(helmet());
   app.use(compression());
 
+  // Meta webhook signature verification needs the pristine request bytes.
+  // Parse ONLY POST /webhooks/whatsapp as raw first (before the global JSON
+  // parser can normalize anything); the handler JSON-parses the verified bytes.
+  app.use('/webhooks/whatsapp', (req, res, next) => {
+    if (req.method !== 'POST') {
+      next();
+      return;
+    }
+    express.raw({
+      type: 'application/json',
+      limit: '8mb',
+      verify: (rawReq: RawBodyRequest, _res, buf) => {
+        rawReq.rawBody = Buffer.from(buf);
+      },
+    })(req, res, next);
+  });
+
   app.use(
     express.json({
       limit: '8mb',
