@@ -300,6 +300,82 @@ export function processSignatureImage(
     let maxX = -1;
     let maxY = -1;
 
+    // --- Adaptive paper removal -------------------------------------------------
+    // Fixed brightness thresholds fail on real photos: warm/dim paper sits at
+    // luminance ~165-205 (below the old 210 cutoff), so the whole sheet stayed
+    // as a beige rectangle. Instead estimate THIS photo's paper color from its
+    // border pixels and separate ink from paper with an Otsu luminance split.
+    const borderR: number[] = [];
+    const borderG: number[] = [];
+    const borderB: number[] = [];
+    const borderLum: number[] = [];
+    for (let x = 0; x < w; x += 1) {
+      for (const y of [0, h - 1]) {
+        const i = (y * w + x) * 4;
+        if (pixels[i + 3] < 16) continue;
+        borderR.push(pixels[i]);
+        borderG.push(pixels[i + 1]);
+        borderB.push(pixels[i + 2]);
+        borderLum.push(0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2]);
+      }
+    }
+    for (let y = 1; y < h - 1; y += 1) {
+      for (const x of [0, w - 1]) {
+        const i = (y * w + x) * 4;
+        if (pixels[i + 3] < 16) continue;
+        borderR.push(pixels[i]);
+        borderG.push(pixels[i + 1]);
+        borderB.push(pixels[i + 2]);
+        borderLum.push(0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2]);
+      }
+    }
+    const medianOf = (arr: number[], fallback: number): number => {
+      if (!arr.length) return fallback;
+      const sorted = [...arr].sort((a, b) => a - b);
+      return sorted[Math.floor(sorted.length / 2)];
+    };
+    const paperR = medianOf(borderR, 250);
+    const paperG = medianOf(borderG, 250);
+    const paperB = medianOf(borderB, 250);
+    const paperLum = medianOf(borderLum, 245);
+
+    // Otsu threshold over luminance splits ink (dark) from paper (bright) for
+    // this specific photo instead of assuming pure-white paper.
+    const hist = new Uint32Array(256);
+    let histTotal = 0;
+    let histSum = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (pixels[i + 3] < 16) continue;
+      const lum = Math.round(0.299 * pixels[i] + 0.587 * pixels[i + 1] + 0.114 * pixels[i + 2]);
+      hist[Math.max(0, Math.min(255, lum))] += 1;
+      histTotal += 1;
+      histSum += lum;
+    }
+    let otsuT = 180;
+    let bestVar = -1;
+    let w0 = 0;
+    let sum0 = 0;
+    for (let t = 0; t < 256; t += 1) {
+      w0 += hist[t];
+      if (w0 === 0) continue;
+      const w1 = histTotal - w0;
+      if (w1 === 0) break;
+      sum0 += t * hist[t];
+      const m0 = sum0 / w0;
+      const m1 = (histSum - sum0) / w1;
+      const between = w0 * w1 * (m0 - m1) * (m0 - m1);
+      if (between > bestVar) {
+        bestVar = between;
+        otsuT = t;
+      }
+    }
+    const inkMax = Math.max(90, Math.min(235, otsuT));
+    // Pixels at/above this luminance are paper (fully transparent). Anchored to
+    // the measured paper brightness so dim/warm sheets are removed too, while
+    // never exceeding the old clean-scan cutoff by much.
+    const paperFull = Math.max(inkMax + 18, Math.min(paperLum - 6, 215));
+    const alphaRange = Math.max(12, paperFull - inkMax);
+
     for (let y = 0; y < h; y += 1) {
       for (let x = 0; x < w; x += 1) {
         const i = (y * w + x) * 4;
@@ -317,12 +393,17 @@ export function processSignatureImage(
         }
 
         const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        const maxC = Math.max(r, g, b);
-        const minC = Math.min(r, g, b);
-        const chroma = maxC - minC;
 
-        // Near-white or pale paper shadow -> fully transparent
-        if (lum >= 210 || (lum >= 188 && chroma < 28)) {
+        let alpha01: number;
+        if (lum >= paperFull) alpha01 = 0;
+        else if (lum <= inkMax) alpha01 = 1;
+        else {
+          const t01 = (paperFull - lum) / alphaRange;
+          alpha01 = t01 * t01 * (3 - 2 * t01); // smoothstep feather
+        }
+
+        const nextA = Math.round(a * alpha01);
+        if (nextA < 28) {
           pixels[i] = 0;
           pixels[i + 1] = 0;
           pixels[i + 2] = 0;
@@ -330,21 +411,15 @@ export function processSignatureImage(
           continue;
         }
 
-        // Smooth feather on anti-aliased edge pixels around strokes
-        if (lum > 155 && chroma < 40) {
-          const factor = (210 - lum) / (210 - 155);
-          const nextA = Math.round(a * Math.max(0, Math.min(1, factor)));
-          if (nextA < 18) {
-            pixels[i] = 0;
-            pixels[i + 1] = 0;
-            pixels[i + 2] = 0;
-            pixels[i + 3] = 0;
-            continue;
-          }
-          pixels[i + 3] = nextA;
-        } else {
-          pixels[i + 3] = a;
+        if (alpha01 < 0.999) {
+          // Unmix the paper tint from partial edge pixels:
+          // observed = alpha*ink + (1-alpha)*paper  =>  ink = (observed-(1-alpha)*paper)/alpha
+          const inv = 1 - alpha01;
+          pixels[i] = Math.max(0, Math.min(255, Math.round((r - inv * paperR) / alpha01)));
+          pixels[i + 1] = Math.max(0, Math.min(255, Math.round((g - inv * paperG) / alpha01)));
+          pixels[i + 2] = Math.max(0, Math.min(255, Math.round((b - inv * paperB) / alpha01)));
         }
+        pixels[i + 3] = nextA;
 
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;

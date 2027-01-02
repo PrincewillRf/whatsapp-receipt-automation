@@ -1117,6 +1117,28 @@ async function run() {
   assert.ok(opaqueInkCount > 50, 'Expected dark ink stroke pixels to be preserved');
   console.log(`✓ processSignatureImage() removed background, kept ink (${processedSig.width}x${processedSig.height}, ${Math.round(processedSig.bytes / 1024 * 10) / 10} KB)`);
 
+  // 6a-2. Dim/warm paper photo: adaptive removal must still strip the sheet (regression:
+  // fixed lum>=210 threshold left a beige rectangle attached to the receipt).
+  const warmSigSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300" viewBox="0 0 800 300">
+    <rect width="800" height="300" fill="#D8C69F"/>
+    <rect x="0" y="210" width="800" height="90" fill="#B7A67F"/>
+    <path d="M120 200 C180 80, 260 220, 340 120 C410 60, 460 230, 560 150 C620 110, 650 180, 690 160" fill="none" stroke="#111827" stroke-width="14" stroke-linecap="round"/>
+  </svg>`;
+  const warmProcessed = processSignatureImage(Buffer.from(new Resvg(warmSigSvg).render().asPng()), 'image/png');
+  const warmResvg = new Resvg(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${warmProcessed.width}" height="${warmProcessed.height}"><image href="${warmProcessed.dataUri}" width="${warmProcessed.width}" height="${warmProcessed.height}"/></svg>`
+  ).render();
+  assert.equal(warmResvg.pixels[3], 0, 'Expected dim/warm paper corner alpha to be 0 (transparent)');
+  let warmOpaque = 0;
+  let warmTotal = 0;
+  for (let i = 3; i < warmResvg.pixels.length; i += 4) {
+    warmTotal += 1;
+    if (warmResvg.pixels[i] > 200) warmOpaque += 1;
+  }
+  assert.ok(warmOpaque > 50, 'Expected ink preserved on warm paper');
+  assert.ok(warmOpaque / warmTotal < 0.35, `Expected paper mostly transparent, opaque fraction ${(warmOpaque / warmTotal).toFixed(2)}`);
+  console.log('✓ processSignatureImage() strips dim/warm paper (adaptive threshold), not just pure white');
+
   // 6b. Onboarding signature capture: typed name (with optional SIGN prefix + 32 char limit)
   const sigTypedPhone = '2348091112222';
   await send(sigTypedPhone, 'START');
